@@ -15,10 +15,11 @@ Copy-Item .env.example .env
 Điền `SHOP_DATABASE` trong `.env` bằng đường dẫn tệp `data/shop-<bot_id>.sqlite3` đang dùng. Với bot thử nghiệm, dùng `data/shop-test-<bot_id>.sqlite3`. Admin tự đọc `canboso.sqlite3` nằm cùng thư mục. `TELEGRAM_BOT_USERNAME` dùng cho liên kết mở bot. Điền `SEPAY_API_TOKEN` và `SEPAY_BANK_ACCOUNT_ID` nếu cần xem giao dịch tiền vào SePay.
 
 ```powershell
+.\.venv\Scripts\python.exe -m admin_auth
 .\.venv\Scripts\python.exe -X utf8 -B admin_web.py
 ```
 
-Mở [web admin](http://127.0.0.1:4194/) trên máy chạy bot. Dữ liệu và thông tin đăng nhập nằm trong các tệp cục bộ.
+Chạy `admin_auth` một lần để cấp tài khoản quản trị. Mở [web admin](http://127.0.0.1:4194/) trên máy chạy bot và dùng thông tin trong `.env.admin-login`. Cất mật khẩu vào trình quản lý mật khẩu rồi có thể xóa tệp này. Web dùng tài khoản cấp tại máy và không có trang đăng ký.
 
 - **Sản phẩm** xem giá và tồn Canboso, lọc theo thương hiệu và đặt giới hạn bán.
 - **Đơn hàng** xem khách mua, sản phẩm, số lượng, trạng thái và tiền thực nhận. Mở mã đơn để xem thông tin bàn giao.

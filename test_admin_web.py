@@ -2,6 +2,7 @@ from contextlib import closing
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 from threading import Thread
 from unittest import TestCase
@@ -9,6 +10,7 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 import admin_web
+from admin_auth import AdminAuth, password_hash
 from sepay import Sepay
 from sepay_orders import BankOrders
 from shop_store import ShopStore
@@ -23,6 +25,7 @@ class AdminWebTests(TestCase):
             with closing(SupplierCatalog(Path(directory) / "canboso.sqlite3")) as catalog:
                 catalog.save([product])
             store.remember_customer({"id": 200, "first_name": "Nguyễn An", "username": "nguyen_an"})
+            store.remember_customer({"id": 199, "first_name": "Khách thử", "username": "khach_thu"})
             deposit = orders.create_topup(200, 100_000)
             orders.record_topup(deposit["code"], ("fixture-admin", 100_000, deposit["created"]))
             _, withdrawal = orders.request_withdrawal(200, 93, 20_000, "VietinBank", "00123456789", "NGUYEN AN")
@@ -35,25 +38,76 @@ class AdminWebTests(TestCase):
 
             with ThreadingHTTPServer(("127.0.0.1", 0), admin_web.Handler) as server:
                 server.database = Path(directory) / "shop.sqlite3"
+                server.auth = AdminAuth("fixture", password_hash("fixture-password"))
                 server.sepay = Sepay("", "")
                 origin = f"http://127.0.0.1:{server.server_port}"
                 worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
                 worker.start()
                 try:
                     with patch.multiple(admin_web, PORT=server.server_port, ORIGIN=origin):
+                        cookie = ""
+
                         def request(path, data=None, valid=True):
+                            nonlocal cookie
                             with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=3)) as client:
-                                form = None if data is None else data | {"csrf": admin_web.FORM_TOKEN if valid else ""}
+                                token = admin_web.LOGIN_TOKEN if path == "/login" else admin_web.FORM_TOKEN
+                                form = None if data is None else data | {"csrf": token if valid else ""}
                                 body = None if form is None else urlencode(form)
                                 client.request("GET" if body is None else "POST", path, body, {
-                                    "Origin": origin, "Content-Type": "application/x-www-form-urlencoded",
+                                    "Origin": origin, "Content-Type": "application/x-www-form-urlencoded", "Cookie": cookie,
                                 })
                                 response = client.getresponse()
+                                if response.getheader("Set-Cookie"):
+                                    cookie = response.getheader("Set-Cookie").split(";", 1)[0]
                                 return response.status, response.read().decode()
 
+                        self.assertEqual(request("/visitors")[0], 303)
+                        self.assertEqual(request("/orders?export=csv")[0], 303)
+                        self.assertEqual(request("/bot-config", {"SHOP_NAME": "Unauthorized"})[0], 403)
+                        status, login = request("/login")
+                        self.assertEqual(status, 200)
+                        self.assertIn("Đăng nhập quản trị", login)
+                        self.assertNotIn("Gói GPT", login)
+                        self.assertEqual(request("/login", {"username": "fixture", "password": "wrong"})[0], 401)
+                        credentials = {"username": "fixture", "password": "fixture-password"}
+                        self.assertEqual(request("/login", credentials, valid=False)[0], 403)
+                        self.assertEqual(request("/login", credentials)[0], 303)
+                        self.assertEqual(request("/register")[0], 404)
                         path = "/withdrawals/" + withdrawal["code"]
                         self.assertIn("Gói GPT", request("/")[1])
                         self.assertIn("Chưa kết nối SePay.", request("/sepay")[1])
+                        for route, _, _ in admin_web.NAVIGATION:
+                            status, page = request(route)
+                            self.assertEqual(status, 200)
+                            self.assertIn(f"href='{route}' aria-current='page'", page)
+                            self.assertIn("class='panel management-panel'", page)
+                        orders_page = request("/orders?buyer=200")[1]
+                        self.assertIn("href='/visitors/200'", orders_page)
+                        self.assertIn("href='/wallet?buyer=200'", orders_page)
+                        self.assertIn("href='/withdrawals?buyer=200'", orders_page)
+                        self.assertIn("Tổng kết quả", orders_page)
+                        self.assertIn("Lọc nhanh đơn hàng", orders_page)
+                        self.assertIn("Xem chi tiết", orders_page)
+                        self.assertIn("Giới hạn", orders_page)
+                        status, exported = request("/orders?export=csv&state=fulfilled&limit=100")
+                        self.assertEqual(status, 200)
+                        self.assertIn(order["code"], exported)
+                        self.assertNotIn(underpaid["code"], exported)
+                        self.assertNotIn("demo<account>", exported)
+                        visitor_page = request("/visitors/200")[1]
+                        self.assertIn("href='/orders?buyer=200'", visitor_page)
+                        self.assertIn("href='/wallet?buyer=200'", visitor_page)
+                        self.assertIn("href='/withdrawals?buyer=200'", visitor_page)
+                        self.assertIn("href='/visitors#adjust-wallet'", request("/wallet")[1])
+                        server.sepay = Sepay("fixture", "00000000-0000-0000-0000-000000000000", sandbox=True)
+                        with patch.object(Sepay, "transactions", return_value=[
+                            {"amount_in": 100_000, "transaction_date": "2026-12-11T10:00:00", "code": deposit["code"]},
+                            {"amount_in": 40_000, "transaction_date": "2026-12-11T10:01:00", "code": order["code"]},
+                        ]):
+                            sepay_page = request("/sepay")[1]
+                            self.assertIn("140.000 ₫", sepay_page)
+                            self.assertIn(f"href='/wallet?q={deposit['code']}'", sepay_page)
+                            self.assertIn(f"href='/orders?q={order['code']}'", sepay_page)
                         self.assertIn("@nguyen_an", request("/wallet?q=%40nguyen_an")[1])
                         self.assertIn("@nguyen_an", request("/orders?buyer=200")[1])
                         self.assertNotIn("demo&lt;account&gt;", request("/orders")[1])
@@ -74,6 +128,85 @@ class AdminWebTests(TestCase):
                         self.assertEqual(request(path, {"action": "rejected", "not_sent": "1"})[0], 303)
                         self.assertEqual(request(path, {"action": "rejected", "not_sent": "1"})[0], 409)
                         self.assertEqual(orders.balance(200), 80_000)
+
+                        status, visitors = request("/visitors")
+                        self.assertEqual(status, 200)
+                        self.assertIn("Người truy cập bot", visitors)
+                        self.assertIn("Tổng số dư VND", visitors)
+                        self.assertIn("Số dư VND ↓</th><th scope='col' role='columnheader'>Số dư USDT</th>", visitors)
+                        self.assertIn("aria-label='Bot chưa lưu số dư USDT'", visitors)
+                        self.assertLess(visitors.index("@nguyen_an"), visitors.index("@khach_thu"))
+                        self.assertIn("0 ₫", visitors)
+                        self.assertIn("@nguyen_an", request("/visitors?q=nguyen+an")[1])
+                        self.assertNotIn("@khach_thu", request("/visitors?q=nguyen+an")[1])
+                        self.assertEqual(request("/visitors/999")[0], 404)
+
+                        path = "/visitors/199"
+                        list_path = "/visitors?q=khach&page=1"
+                        form = request(list_path + "&buyer=199")[1]
+                        self.assertIn("value='199' selected", form)
+                        self.assertIn("Chọn</a>", form)
+                        reference = re.search(r"name='reference' value='(ADMIN-[0-9a-f]{32})'", form)[1]
+                        credit = {"action": "credit", "amount": "90000", "reference": reference}
+                        self.assertEqual(request(path, credit, valid=False)[0], 403)
+                        self.assertEqual(request(path, credit | {"amount": "0"})[0], 400)
+                        self.assertEqual(request("/visitors/999", credit)[0], 404)
+                        self.assertEqual(request(list_path, credit)[0], 400)
+                        self.assertEqual(request(list_path, credit | {"buyer": "199"})[0], 303)
+                        self.assertIn("Đã cập nhật số dư ví.", request(list_path + "&buyer=199&saved=1")[1])
+                        self.assertEqual(request(path, credit)[0], 303)
+                        self.assertEqual(request(path, credit | {"action": "debit"})[0], 409)
+                        self.assertEqual(orders.balance(199), 90_000)
+                        visitors = request("/visitors")[1]
+                        self.assertLess(visitors.index("@khach_thu"), visitors.index("@nguyen_an"))
+
+                        reference = re.search(r"name='reference' value='(ADMIN-[0-9a-f]{32})'", request(path)[1])[1]
+                        debit = {"action": "debit", "amount": "10000", "reference": reference}
+                        self.assertEqual(request(path, debit | {"amount": "90001"})[0], 409)
+                        self.assertEqual(request(path, debit)[0], 303)
+                        self.assertEqual(request(path, debit)[0], 303)
+                        self.assertEqual(orders.balance(199), 80_000)
+                        detail = request(path + "?saved=1")[1]
+                        self.assertIn("Đã cập nhật số dư ví.", detail)
+                        self.assertIn("+90.000 ₫", detail)
+                        self.assertIn("−10.000 ₫", detail)
+                        reference = re.search(r"name='reference' value='(ADMIN-[0-9a-f]{32})'", detail)[1]
+                        convert = {"action": "credit", "amount": "14.4", "reference": reference, "currency": "cny",
+                                   "cny_rate": "7.2", "vnd_rate": "25500"}
+                        status, preview = request(path, convert)
+                        self.assertEqual(status, 200)
+                        self.assertIn("51.000 ₫", preview)
+                        self.assertEqual(orders.balance(199), 80_000)
+                        self.assertEqual(request(path, convert | {"cny_rate": "0"})[0], 400)
+                        self.assertEqual(request(path, {"action": "credit", "amount": "51000", "reference": reference})[0], 303)
+                        self.assertEqual(orders.balance(199), 131_000)
+                        self.assertIn("12.750 ₫", request(path, convert | {"currency": "usdt", "amount": "0,5"})[1])
+
+                        bot_root = Path(directory) / "example-bot"
+                        (bot_root / "app").mkdir(parents=True)
+                        (bot_root / "app" / "main.py").touch()
+                        server.database = bot_root / "data" / "shop-123456.sqlite3"
+                        dotenv = bot_root / ".env"
+                        dotenv.write_text("# giữ chú thích\nBOT_TOKEN=123456:private_fixture\nCANBOSO_API_KEY=keep\n",
+                                          encoding="utf-8")
+                        config_page = "/bot-config?tab=telegram"
+                        self.assertNotIn("private_fixture", request(config_page)[1])
+                        self.assertEqual(request(config_page, {"BOT_TOKEN": "987654:wrong"})[0], 400)
+                        self.assertEqual(request(config_page, {"SHOP_NAME": "Tiệm mới"}, valid=False)[0], 403)
+                        self.assertEqual(request(config_page, {"SHOP_NAME": "Tiệm mới", "BOT_TOKEN": "",
+                                                               "BOT_WELCOME": "Xin chào\nChúc bạn vui!"})[0], 303)
+                        saved = dotenv.read_text(encoding="utf-8")
+                        self.assertIn("BOT_TOKEN=123456:private_fixture", saved)
+                        self.assertIn("# giữ chú thích\n", saved)
+                        self.assertIn("CANBOSO_API_KEY=keep", saved)
+                        self.assertIn("Xin chào\nChúc bạn vui!", request(config_page)[1])
+                        with patch.object(admin_web.BotConfiguration, "verify", return_value=("ExampleBot", False)):
+                            self.assertIn("https://t.me/ExampleBot", request("/bot-config?verify=1")[1])
+                        original_cookie = cookie
+                        self.assertEqual(request("/logout", {}, valid=False)[0], 403)
+                        self.assertEqual(request("/logout", {})[0], 303)
+                        cookie = original_cookie
+                        self.assertEqual(request("/bot-config")[0], 303)
                 finally:
                     server.shutdown()
                     worker.join()
