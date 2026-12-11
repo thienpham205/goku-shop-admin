@@ -22,6 +22,45 @@ from tenant_worker import Supervisor
 
 
 class AdminWebTests(TestCase):
+    def test_public_https_accepts_shop_sessions_and_rejects_platform_admin(self):
+        with TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), admin_web.Handler) as server:
+            server.public_origin = "https://shop.example.com"
+            server.tenants = TenantBots(Path(directory) / "tenants")
+            server.auth = AdminAuth("operator", password_hash("operator-password"),
+                                    {"shop-user": password_hash("shop-password")}, public=True)
+            worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+            worker.start()
+
+            def request(path, *, data=None, **override):
+                headers = {"Host": "shop.example.com", "X-Forwarded-Proto": "https", "Origin": server.public_origin,
+                           "Content-Type": "application/x-www-form-urlencoded"}
+                headers.update(override)
+                body = None if data is None else urlencode(data | {"csrf": admin_web.LOGIN_TOKEN})
+                with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=3)) as client:
+                    client.request("GET" if body is None else "POST", path, body, headers)
+                    response = client.getresponse()
+                    return response.status, dict(response.getheaders()), response.read().decode()
+
+            try:
+                self.assertEqual(request("/login", **{"Sec-Fetch-Site": "cross-site"})[0], 200)
+                self.assertEqual(request("/login", **{"X-Forwarded-Proto": "http"})[0], 403)
+                operator = {"username": "operator", "password": "operator-password"}
+                status, headers, _ = request("/login", data=operator)
+                self.assertEqual(status, 401)
+                self.assertNotIn("Set-Cookie", headers)
+                shop = {"username": "shop-user", "password": "shop-password"}
+                self.assertEqual(request("/login", data=shop, Origin=admin_web.ORIGIN)[0], 403)
+                status, headers, _ = request("/login", data=shop)
+                self.assertEqual(status, 303)
+                self.assertIn("; Secure", headers["Set-Cookie"])
+                self.assertEqual(headers["Location"], "/bot-config")
+                status, _, body = request("/bot-config", Cookie=headers["Set-Cookie"].split(";", 1)[0])
+                self.assertEqual(status, 200)
+                self.assertIn("Kết nối và chạy bot", body)
+            finally:
+                server.shutdown()
+                worker.join()
+
     def test_shared_catalog_orders_wallet_and_withdrawals(self):
         with TemporaryDirectory() as directory, closing(ShopStore(Path(directory) / "shop.sqlite3")) as store:
             orders = BankOrders(store)

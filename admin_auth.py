@@ -36,8 +36,10 @@ def session_from_cookie(header):
     return cookie.value if cookie and re.fullmatch(r"[A-Za-z0-9_-]{43}", cookie.value) else ""
 
 
-def session_cookie(token):
+def session_cookie(token, *, secure=False):
     attributes = "Path=/; HttpOnly; SameSite=Strict"
+    if secure:
+        attributes += "; Secure"
     return f"{COOKIE_NAME}={token}; {attributes}" if token else f"{COOKIE_NAME}=; Max-Age=0; {attributes}"
 
 
@@ -67,7 +69,7 @@ def configured_users(values):
 
 
 class AdminAuth:
-    def __init__(self, username, verifier, users=None):
+    def __init__(self, username, verifier, users=None, *, public=False):
         if not verifier:
             raise ValueError("Hãy chạy python -m admin_auth để cấp tài khoản quản trị.")
         self.admin = WebAccount.from_hash(username, verifier, is_admin=True)
@@ -75,35 +77,43 @@ class AdminAuth:
         if username in users:
             raise ValueError("Tài khoản người dùng trùng tên tài khoản quản trị.")
         self.accounts = {name: WebAccount.from_hash(name, value) for name, value in users.items()}
-        self.accounts[username] = self.admin
+        if not public:
+            self.accounts[username] = self.admin
+        self.public = public
         self.sessions = {}
         self.lock = Lock()
-        self.failures = 0
-        self.retry_at = 0
+        self.login_lock = Lock()
+        self.throttle = {}
 
     @classmethod
-    def from_config(cls, values):
-        return cls(values.get("ADMIN_WEB_USERNAME") or "admin", values.get("ADMIN_WEB_PASSWORD_HASH", ""), configured_users(values))
+    def from_config(cls, values, *, public=False):
+        return cls(values.get("ADMIN_WEB_USERNAME") or "admin", values.get("ADMIN_WEB_PASSWORD_HASH", ""),
+                   configured_users(values), public=public)
 
     def login(self, username, password):
-        with self.lock:
+        if not self.login_lock.acquire(blocking=False):
+            return "", 429
+        try:
             now = monotonic()
-            if now < self.retry_at:
-                return "", 429
             account = self.accounts.get(username)
+            key = username if self.public and account else ""
+            failures, retry_at = self.throttle.get(key, (0, 0))
+            if now < retry_at:
+                return "", 429
             verifier = account or self.admin
             digest = pbkdf2_hmac("sha256", password.encode(), verifier.salt, ITERATIONS)
             if not compare_digest(digest, verifier.digest) or account is None:
-                self.failures += 1
-                if self.failures >= 5:
-                    self.retry_at = now + 30
-                    self.failures = 0
+                failures += 1
+                self.throttle[key] = (0, now + 30) if failures >= 5 else (failures, 0)
                 return "", 401
-            self.failures = 0
-            self.sessions = {token: session for token, session in self.sessions.items() if min(session[1:]) > now}
+            self.throttle.pop(key, None)
             token = token_urlsafe(32)
-            self.sessions[token] = (account, now + SESSION_LIFETIME, now + SESSION_IDLE)
+            with self.lock:
+                self.sessions = {key: session for key, session in self.sessions.items() if min(session[1:]) > now}
+                self.sessions[token] = (account, now + SESSION_LIFETIME, now + SESSION_IDLE)
             return token, 303
+        finally:
+            self.login_lock.release()
 
     def active(self, token):
         with self.lock:

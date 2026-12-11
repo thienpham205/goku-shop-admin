@@ -1,6 +1,6 @@
 """Trang quản trị cửa hàng chạy trên chính máy của bot."""
 
-from contextlib import closing
+from contextlib import ExitStack, closing
 import csv
 from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP, localcontext
@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 from secrets import token_hex, token_urlsafe
+from threading import Thread
 from time import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -25,6 +26,7 @@ from sepay import Sepay, SepayError, TOPUP_CODE
 from tenant_bots import TenantBots
 
 PORT = 4194
+PUBLIC_PORT = 4195
 ROOT = Path(__file__).resolve().parent
 ORIGIN = f"http://127.0.0.1:{PORT}"
 FORM_TOKEN = token_urlsafe(24)
@@ -627,7 +629,16 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def allowed(self):
-        return self.headers.get("Host") == f"127.0.0.1:{PORT}" and self.headers.get("Sec-Fetch-Site") != "cross-site"
+        if self.headers.get("Sec-Fetch-Site") == "cross-site" and (not self.public_origin or self.command != "GET"):
+            return False
+        if self.public_origin:
+            return (self.client_address[0] == "127.0.0.1" and self.headers.get("X-Forwarded-Proto") == "https"
+                    and self.headers.get("Host") == urlsplit(self.public_origin).netloc)
+        return self.headers.get("Host") == f"127.0.0.1:{PORT}"
+
+    @property
+    def public_origin(self):
+        return getattr(self.server, "public_origin", "")
 
     def select_workspace(self, account):
         self.account = account
@@ -898,7 +909,7 @@ class Handler(BaseHTTPRequestHandler):
                       + message + summary + product_table(products, orders, offers, term, brand))
 
     def do_POST(self):
-        if not self.allowed() or self.headers.get("Origin") != ORIGIN:
+        if not self.allowed() or self.headers.get("Origin") != (self.public_origin or ORIGIN):
             self.send_error(403)
             return
         target = urlsplit(self.path)
@@ -941,14 +952,15 @@ class Handler(BaseHTTPRequestHandler):
             if token:
                 account = self.server.auth.active(token)
                 self.server.auth.logout(current)
-                self.redirect(destination if account.is_admin else "/bot-config", cookie=session_cookie(token))
+                self.redirect(destination if account.is_admin else "/bot-config",
+                              cookie=session_cookie(token, secure=bool(self.public_origin)))
             else:
                 error = "Thử đăng nhập lại sau 30 giây." if status == 429 else "Tên đăng nhập hoặc mật khẩu chưa đúng."
                 self.login_page(destination, status, error)
             return
         if target.path == "/logout":
             self.server.auth.logout(current)
-            self.redirect("/login", cookie=session_cookie(""))
+            self.redirect("/login", cookie=session_cookie("", secure=bool(self.public_origin)))
             return
         if target.path == "/bot-connect" and not self.account.is_admin and self.tenant is None:
             tokens = fields.get("token", [])
@@ -1145,16 +1157,27 @@ def main():
     tenant_root = (ROOT / Path(values.get("TENANT_ROOT") or "data/tenants").expanduser()).resolve()
     primary = BOT_DATABASE.fullmatch(database.name)
     tenants = TenantBots(tenant_root, primary_bot_id=primary[1] if primary else "")
-    with ThreadingHTTPServer(("127.0.0.1", PORT), Handler) as server:
-        server.database = database
-        server.auth = auth
-        server.tenants = tenants
-        server.shop_name = values.get("SHOP_NAME", "").strip() or "GoKu Shop"
+    public_origin = values.get("PUBLIC_WEB_ORIGIN", "").strip()
+    if public_origin and not re.fullmatch(r"https://[a-z0-9.-]+(?::[0-9]{1,5})?", public_origin):
+        raise SystemExit("PUBLIC_WEB_ORIGIN phải là địa chỉ HTTPS không có đường dẫn.")
+    shop_name = values.get("SHOP_NAME", "").strip() or "GoKu Shop"
+    with ExitStack() as stack:
+        server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", PORT), Handler))
+        server.database, server.auth, server.tenants = database, auth, tenants
+        server.shop_name = shop_name
         server.bot_username = values.get("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@")
-        server.sepay = Sepay(values.get("SEPAY_API_TOKEN", "").strip(),
-                             values.get("SEPAY_BANK_ACCOUNT_ID", "").strip(),
+        server.sepay = Sepay(values.get("SEPAY_API_TOKEN", "").strip(), values.get("SEPAY_BANK_ACCOUNT_ID", "").strip(),
                              values.get("SEPAY_SANDBOX", "0") == "1")
-        print(f"Quản trị {server.shop_name} · {ORIGIN}/", flush=True)
+        if public_origin:
+            public = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", PUBLIC_PORT), Handler))
+            public.auth = AdminAuth.from_config(values, public=True)
+            public.tenants, public.public_origin, public.shop_name = tenants, public_origin, shop_name
+            thread = Thread(target=public.serve_forever, daemon=True)
+            thread.start()
+            stack.callback(thread.join)
+            stack.callback(public.shutdown)
+            print(f"Chủ cửa hàng · {public_origin}/", flush=True)
+        print(f"Quản trị {shop_name} · {ORIGIN}/", flush=True)
         server.serve_forever()
 
 
