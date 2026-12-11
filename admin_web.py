@@ -4,20 +4,21 @@ from contextlib import closing
 from datetime import datetime
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
 from pathlib import Path
 import re
 from secrets import token_urlsafe
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from binance_topups import BINANCE_CHANNELS, usdt_label
-from bot import DATA, Settings, Telegram
 from catalog_navigation import BRANDS, product_brand, search_text
 from sepay_orders import BankOrders, STATES, TOPUP_STATES, VN_TIME, WITHDRAWAL_CODE, WITHDRAWAL_STATES
 from shop_store import ShopStore
 from supplier import SupplierCatalog, sale_cost
-from sepay import SepayError
+from sepay import Sepay, SepayError
 
 PORT = 4194
+ROOT = Path(__file__).resolve().parent
 ORIGIN = f"http://127.0.0.1:{PORT}"
 FORM_TOKEN = token_urlsafe(24)
 PAGE_SIZE = 40
@@ -76,8 +77,8 @@ def status_html(text, css=""):
     return f'<span class="status {css}">{escape(text)}</span>'
 
 
-def read_catalog():
-    with closing(SupplierCatalog(DATA / "canboso.sqlite3")) as catalog:
+def read_catalog(database):
+    with closing(SupplierCatalog(database.with_name("canboso.sqlite3"))) as catalog:
         return catalog.load()
 
 
@@ -326,9 +327,7 @@ class Handler(BaseHTTPRequestHandler):
         active = "/" + urlsplit(self.path).path.split("/")[1]
         if active == "/products":
             active = "/"
-        settings = getattr(self.server, "settings", None)
-        shop_name = getattr(settings, "shop_name", "GoKu Shop")
-        body = admin_shell(content, active, shop_name,
+        body = admin_shell(content, active, getattr(self.server, "shop_name", "GoKu Shop"),
                            getattr(self.server, "bot_username", "")).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -348,7 +347,7 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(target.query)
         if target.path == "/sepay":
             try:
-                summary = self.server.settings.sepay.incoming() if self.server.settings.sepay.ready else "Chưa kết nối SePay."
+                summary = self.server.sepay.incoming() if self.server.sepay.ready else "Chưa kết nối SePay."
             except SepayError as error:
                 summary = str(error)
             self.page(page_heading("Tiền vào SePay") + f"<section class='panel sepay-summary'>{escape(summary)}</section>")
@@ -379,7 +378,7 @@ class Handler(BaseHTTPRequestHandler):
                         return
                 self.page("<h1>Không tìm thấy giao dịch</h1>", 404)
                 return
-            updated, products = read_catalog()
+            updated, products = read_catalog(self.server.database)
             snapshot = date_label(updated) if updated else "Chưa có dữ liệu"
             term = query.get("q", [""])[0][:100].strip()
             brand = query.get("brand", [""])[0][:80]
@@ -453,7 +452,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, KeyError):
             self.page("<h1>Số lượng chưa hợp lệ</h1><p><a href='/'>Về danh mục</a></p>", 400)
             return
-        _, products = read_catalog()
+        _, products = read_catalog(self.server.database)
         product = next((p for p in products if p.product_id == product_id), None)
         if product is None:
             self.page("<h1>Không tìm thấy sản phẩm</h1><p><a href='/'>Về danh mục</a></p>", 409)
@@ -465,13 +464,34 @@ class Handler(BaseHTTPRequestHandler):
         self.redirect(location)
 
 
-if __name__ == "__main__":
-    settings = Settings.load()
-    identity = Telegram(settings).call("getMe")
-    name = ("shop-test-" if settings.test else "shop-") + str(identity["id"]) + ".sqlite3"
+def read_config():
+    config = ROOT / ".env"
+    values = {}
+    if config.is_file():
+        for line in config.read_text(encoding="utf-8-sig").splitlines():
+            key, separator, value = line.partition("=")
+            if separator and not key.lstrip().startswith("#"):
+                values[key.strip()] = value.strip()
+    values.update(os.environ)
+    return values
+
+
+def main():
+    values = read_config()
+    configured = values.get("SHOP_DATABASE", "").strip()
+    database = (ROOT / Path(configured).expanduser()).resolve() if configured else None
+    if database is None or not database.is_file():
+        raise SystemExit("Điền đường dẫn SQLite của bot vào SHOP_DATABASE trong .env.")
     with ThreadingHTTPServer(("127.0.0.1", PORT), Handler) as server:
-        server.database = DATA / name
-        server.settings = settings
-        server.bot_username = identity.get("username", "")
-        print(f"Quản trị Tiệm Mã Số {ORIGIN}/", flush=True)
+        server.database = database
+        server.shop_name = values.get("SHOP_NAME", "").strip() or "GoKu Shop"
+        server.bot_username = values.get("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@")
+        server.sepay = Sepay(values.get("SEPAY_API_TOKEN", "").strip(),
+                             values.get("SEPAY_BANK_ACCOUNT_ID", "").strip(),
+                             values.get("SEPAY_SANDBOX", "0") == "1")
+        print(f"Quản trị {server.shop_name} · {ORIGIN}/", flush=True)
         server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
