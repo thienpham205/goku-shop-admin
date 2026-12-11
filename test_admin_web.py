@@ -17,6 +17,7 @@ from sepay_orders import BankOrders
 from shop_store import ShopStore
 from supplier import Fulfillment, SupplierCatalog, SupplierProduct
 from tenant_bots import TenantBots
+from tenant_import import import_shop
 from tenant_worker import Supervisor
 
 
@@ -285,3 +286,26 @@ class AdminWebTests(TestCase):
                 supervisor.reconcile()
                 self.assertEqual(registry.find("owner").status, "stopped")
                 start.assert_called_once()
+
+    def test_import_shop_applies_aliases_before_the_worker_can_start(self):
+        with TemporaryDirectory() as directory:
+            registry = TenantBots(Path(directory))
+            values = {"TELEGRAM_BOT_TOKEN": "654321:fixture", "SHOP_NAME": "Imported shop",
+                      "ADMIN_IDS": "750000", "SEPAY_ACCOUNT": "00123456", "SEPAY_BANK": "MBBank",
+                      "SEPAY_WEBHOOK_SECRET": "webhook-only", "BINANCE_PAY_API_KEY": "fixture-key",
+                      "BINANCE_PAY_API_SECRET": "fixture-secret", "BINANCE_VND_PER_USDT": "25000",
+                      "CATALOG_BRAND_LOGOS": "0"}
+            with patch("tenant_bots.telegram_identity", return_value=("654321", "ImportedShopBot", False)):
+                tenant = import_shop(registry, "owner", values)
+            self.assertTrue(tenant.enabled)
+            config = admin_web.BotConfiguration(tenant.database, managed=True).read()
+            self.assertEqual(config["BOT_TOKEN"], "654321:fixture")
+            self.assertEqual(config["CATALOG_BRAND_LOGOS"], "0")
+            self.assertEqual(config["SEPAY_QR_BANK"], "MBBank")
+            self.assertNotIn("SEPAY_API_TOKEN", config)
+            self.assertEqual(config["BINANCE_API_SECRET"], "fixture-secret")
+            self.assertEqual(config["BINANCE_USDT_VND_RATE"], "25000")
+            updated = import_shop(registry, "owner", {"SUPPORT_USERNAME": "ExampleContact"})
+            config = admin_web.BotConfiguration(updated.database, managed=True).read()
+            self.assertEqual(config["SUPPORT_USERNAME"], "ExampleContact")
+            self.assertEqual(config["BOT_TOKEN"], "654321:fixture")

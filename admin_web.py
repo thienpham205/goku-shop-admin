@@ -747,7 +747,8 @@ class Handler(BaseHTTPRequestHandler):
                 placeholder = "Đã lưu · để trống để giữ nguyên" if value else "Chưa thiết lập"
                 control = f"<input type='password' name='{key}' autocomplete='new-password' maxlength='{limit}' placeholder='{placeholder}'>"
             elif kind == "checkbox":
-                checked = " checked" if value == "1" else ""
+                default_on = key == "CATALOG_BRAND_LOGOS" and key not in values
+                checked = " checked" if value == "1" or default_on else ""
                 inputs.append(f"<label class='config-checkbox'><input type='checkbox' name='{key}' value='1'{checked}> {field_label}</label>")
                 continue
             elif kind == "textarea":

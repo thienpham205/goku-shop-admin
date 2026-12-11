@@ -25,6 +25,8 @@ Chạy `admin_auth` một lần để cấp tài khoản quản trị. Mở [web
 
 Chạy `tenant_worker` để vận hành các bot riêng. Dùng cùng đường dẫn `TENANT_ROOT` như web và đặt `BOT_SOURCE` thành thư mục chứa `app/main.py` của repo bot. Trên VPS, có thể đặt hai biến trong dịch vụ [goku-shop-tenants.service](deploy/goku-shop-tenants.service).
 
+Có thể nhập cấu hình bot từ tệp riêng với `python -m tenant_import TÊN < shop.env` trong shell hỗ trợ chuyển hướng đầu vào. Lệnh hỗ trợ tên biến của dự án và các tên tương đương cho token Telegram, tài khoản QR SePay và khóa Binance Pay. SePay vẫn cần token API và UUID tài khoản để đọc giao dịch.
+
 - **Sản phẩm** xem giá và tồn Canboso, lọc theo thương hiệu và đặt giới hạn bán.
 - **Đơn hàng** xem khách mua, sản phẩm, số lượng, trạng thái và tiền thực nhận. Mở mã đơn để xem thông tin bàn giao.
 - **Nạp ví** xem khách nạp, phương thức, tiền thực nhận và khoản đã cộng vào ví.

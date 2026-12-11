@@ -59,7 +59,7 @@ class TenantBots:
         with closing(self.connect()) as db:
             return [self.from_row(row) for row in db.execute("SELECT owner, bot_id, username, enabled, status FROM tenants")]
 
-    def attach(self, owner, token):
+    def attach(self, owner, token, *, settings=None):
         token = token.strip()
         match = BOT_TOKEN.fullmatch(token) if len(token) <= 128 else None
         if not match:
@@ -83,7 +83,9 @@ class TenantBots:
                 (directory / "data").mkdir(mode=0o700)
                 fd = os.open(directory / ".env", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
                 with os.fdopen(fd, "w", encoding="utf-8") as config:
-                    config.write(f"BOT_TOKEN={token}\nSHOP_NAME=@{username}\n")
+                    initial = {"SHOP_NAME": f"@{username}"} | (settings or {}) | {"BOT_TOKEN": token}
+                    for key, value in initial.items():
+                        config.write(f"{key}={value}\n")
                 db.commit()
             except sqlite3.IntegrityError:
                 raise BotConfigurationError("Bot hoặc tài khoản này đã được kết nối với một cửa hàng.") from None

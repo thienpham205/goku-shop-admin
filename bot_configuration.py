@@ -20,6 +20,7 @@ CONFIG_TABS = {
         ("ADMIN_IDS", "Telegram ID của quản trị viên, cách nhau bằng dấu phẩy", "text", 220),
         ("SUPPORT_USERNAME", "Username hỗ trợ", "text", 33),
         ("ANNOUNCE_CHAT", "Kênh thông báo", "text", 33),
+        ("CATALOG_BRAND_LOGOS", "Hiển thị logo thương hiệu tùy chỉnh", "checkbox", 1),
     )),
     "sepay": ("SePay và mã QR", (
         ("SEPAY_API_TOKEN", "Token API SePay", "password", 384),
@@ -131,6 +132,28 @@ def update_dotenv(dotenv, changes):
                 os.unlink(path)
 
 
+def clean_settings(tab, fields):
+    changes = {}
+    for key, label, kind, limit in CONFIG_TABS[tab][1]:
+        entries = fields.get(key, [])
+        if not entries:
+            continue
+        if len(entries) != 1:
+            raise BotConfigurationError(f"{label} có nhiều giá trị.")
+        value = entries[0].strip()
+        if kind == "password" and not value:
+            continue
+        pattern = FIELD_PATTERNS.get(key)
+        if key == "CANBOSO_SYNC_SECONDS" and not value:
+            value = "900"
+        if (len(value) > limit or "\x00" in value or (kind != "textarea" and len(value.splitlines()) > 1)
+                or (kind == "checkbox" and value not in {"0", "1"})
+                or (pattern and value and not re.fullmatch(pattern, value))):
+            raise BotConfigurationError(f"{label} chưa đúng định dạng.")
+        changes[key] = value
+    return changes
+
+
 class BotConfiguration:
     def __init__(self, database, *, managed=False):
         self.path = database.parent.parent / ".env"
@@ -167,26 +190,15 @@ class BotConfiguration:
         return username, webhook
 
     def save(self, tab, fields):
+        # The browser omits unchecked boxes from a submitted form.
+        for key, _, kind, _ in CONFIG_TABS[tab][1]:
+            if kind == "checkbox":
+                fields.setdefault(key, ["0"])
+        self.apply(clean_settings(tab, fields))
+
+    def apply(self, changes):
         if not self.available:
             raise BotConfigurationError("Chưa tìm thấy tệp cấu hình bot.")
-        changes = {}
-        for key, label, kind, limit in CONFIG_TABS[tab][1]:
-            entries = fields.get(key, ["0"] if kind == "checkbox" else [])
-            if not entries:
-                continue
-            if len(entries) != 1:
-                raise BotConfigurationError(f"{label} có nhiều giá trị.")
-            value = entries[0].strip()
-            if kind == "password" and not value:
-                continue
-            pattern = FIELD_PATTERNS.get(key)
-            if key == "CANBOSO_SYNC_SECONDS" and not value:
-                value = "900"
-            if (len(value) > limit or "\x00" in value or (kind != "textarea" and len(value.splitlines()) > 1)
-                    or (kind == "checkbox" and value not in {"0", "1"})
-                    or (pattern and value and not re.fullmatch(pattern, value))):
-                raise BotConfigurationError(f"{label} chưa đúng định dạng.")
-            changes[key] = value
         with CONFIG_LOCK:
             current = self.read()
             changes = {key: value for key, value in changes.items() if current.get(key, "") != value}
