@@ -27,6 +27,7 @@ from tenant_bots import TenantBots
 
 PORT = 4194
 PUBLIC_PORT = 4195
+PUBLIC_ADMIN_PORT = 4196
 ROOT = Path(__file__).resolve().parent
 ORIGIN = f"http://127.0.0.1:{PORT}"
 FORM_TOKEN = token_urlsafe(24)
@@ -687,15 +688,16 @@ class Handler(BaseHTTPRequestHandler):
     def login_page(self, destination, code=200, error=""):
         notice = f"<p class='notice notice-error' role='alert'>{escape(error)}</p>" if error else ""
         shop = escape(getattr(self.server, "shop_name", "GoKu Shop"))
+        heading = getattr(self.server, "login_heading", "Đăng nhập")
         content = (f"<main class='login-screen'><section class='panel login-panel'><p>{shop}</p>"
-                   "<h1>Đăng nhập</h1>" + notice
+                   f"<h1>{escape(heading)}</h1>" + notice
                    + "<form class='config-form' method='post' action='/login'>"
                    f"<input type='hidden' name='csrf' value='{LOGIN_TOKEN}'>"
                    f"<input type='hidden' name='next' value='{escape(destination)}'>"
                    "<label>Tên đăng nhập <input name='username' autocomplete='username' maxlength='64' required></label>"
                    "<label>Mật khẩu <input type='password' name='password' autocomplete='current-password' maxlength='256' required></label>"
                    "<button>Đăng nhập</button></form></section></main>")
-        self.send_html(document("Đăng nhập", content), code)
+        self.send_html(document(heading, content), code)
 
     def bot_setup_page(self, code=200, error=""):
         notice = f"<p class='notice notice-error' role='alert'>{escape(error)}</p>" if error else ""
@@ -1157,26 +1159,46 @@ def main():
     tenant_root = (ROOT / Path(values.get("TENANT_ROOT") or "data/tenants").expanduser()).resolve()
     primary = BOT_DATABASE.fullmatch(database.name)
     tenants = TenantBots(tenant_root, primary_bot_id=primary[1] if primary else "")
-    public_origin = values.get("PUBLIC_WEB_ORIGIN", "").strip()
-    if public_origin and not re.fullmatch(r"https://[a-z0-9.-]+(?::[0-9]{1,5})?", public_origin):
-        raise SystemExit("PUBLIC_WEB_ORIGIN phải là địa chỉ HTTPS không có đường dẫn.")
+    shop_origin = values.get("PUBLIC_WEB_ORIGIN", "").strip()
+    operator_origin = values.get("PUBLIC_ADMIN_ORIGIN", "").strip()
+    for origin in (shop_origin, operator_origin):
+        if origin and not re.fullmatch(r"https://[a-z0-9.-]+(?::[0-9]{1,5})?", origin):
+            raise SystemExit("Địa chỉ công khai phải là URL HTTPS không có đường dẫn.")
+    if shop_origin and shop_origin == operator_origin:
+        raise SystemExit("Cổng chủ cửa hàng và cổng quản trị cần hai địa chỉ riêng.")
     shop_name = values.get("SHOP_NAME", "").strip() or "GoKu Shop"
+    bot_username = values.get("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@")
+    sepay = Sepay(values.get("SEPAY_API_TOKEN", "").strip(), values.get("SEPAY_BANK_ACCOUNT_ID", "").strip(),
+                  values.get("SEPAY_SANDBOX", "0") == "1")
+
+    def operator_workspace(server):
+        server.database = database
+        server.bot_username = bot_username
+        server.sepay = sepay
+
     with ExitStack() as stack:
         server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", PORT), Handler))
-        server.database, server.auth, server.tenants = database, auth, tenants
-        server.shop_name = shop_name
-        server.bot_username = values.get("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@")
-        server.sepay = Sepay(values.get("SEPAY_API_TOKEN", "").strip(), values.get("SEPAY_BANK_ACCOUNT_ID", "").strip(),
-                             values.get("SEPAY_SANDBOX", "0") == "1")
-        if public_origin:
-            public = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", PUBLIC_PORT), Handler))
-            public.auth = AdminAuth.from_config(values, public=True)
-            public.tenants, public.public_origin, public.shop_name = tenants, public_origin, shop_name
-            thread = Thread(target=public.serve_forever, daemon=True)
+        server.auth, server.tenants, server.shop_name = auth, tenants, shop_name
+        operator_workspace(server)
+
+        def start_https(port, origin, auth, heading, *, operator=False):
+            endpoint = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", port), Handler))
+            endpoint.auth = auth
+            endpoint.tenants, endpoint.public_origin, endpoint.shop_name = tenants, origin, shop_name
+            endpoint.login_heading = heading
+            if operator:
+                operator_workspace(endpoint)
+            thread = Thread(target=endpoint.serve_forever, daemon=True)
             thread.start()
             stack.callback(thread.join)
-            stack.callback(public.shutdown)
-            print(f"Chủ cửa hàng · {public_origin}/", flush=True)
+            stack.callback(endpoint.shutdown)
+            print(f"{heading} · {origin}/", flush=True)
+
+        if shop_origin:
+            start_https(PUBLIC_PORT, shop_origin, AdminAuth.from_config(values, public=True), "Đăng nhập chủ cửa hàng")
+        if operator_origin:
+            operator_auth = AdminAuth(auth.admin.username, values["ADMIN_WEB_PASSWORD_HASH"])
+            start_https(PUBLIC_ADMIN_PORT, operator_origin, operator_auth, "Đăng nhập quản trị", operator=True)
         print(f"Quản trị {shop_name} · {ORIGIN}/", flush=True)
         server.serve_forever()
 

@@ -1,0 +1,7 @@
+admin.example.com {
+    header Strict-Transport-Security "max-age=31536000"
+    reverse_proxy 127.0.0.1:4196 {
+        header_up Host admin.example.com
+        header_up X-Forwarded-Proto https
+    }
+}

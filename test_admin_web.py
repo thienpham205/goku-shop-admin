@@ -22,7 +22,7 @@ from tenant_worker import Supervisor
 
 
 class AdminWebTests(TestCase):
-    def test_public_https_accepts_shop_sessions_and_rejects_platform_admin(self):
+    def test_public_https_separates_shop_and_platform_admin_sessions(self):
         with TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), admin_web.Handler) as server:
             server.public_origin = "https://shop.example.com"
             server.tenants = TenantBots(Path(directory) / "tenants")
@@ -57,6 +57,17 @@ class AdminWebTests(TestCase):
                 status, _, body = request("/bot-config", Cookie=headers["Set-Cookie"].split(";", 1)[0])
                 self.assertEqual(status, 200)
                 self.assertIn("Kết nối và chạy bot", body)
+
+                shop_cookie = headers["Set-Cookie"].split(";", 1)[0]
+                server.auth = AdminAuth("operator", password_hash("operator-password"))
+                server.login_heading = "Đăng nhập quản trị"
+                self.assertIn("Đăng nhập quản trị", request("/login")[2])
+                self.assertEqual(request("/bot-config", Cookie=shop_cookie)[0], 303)
+                self.assertEqual(request("/login", data=shop)[0], 401)
+                status, headers, _ = request("/login", data=operator)
+                self.assertEqual(status, 303)
+                self.assertEqual(headers["Location"], "/")
+                self.assertIn("; Secure", headers["Set-Cookie"])
             finally:
                 server.shutdown()
                 worker.join()
