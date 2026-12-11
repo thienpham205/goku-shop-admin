@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parent
 ORIGIN = f"http://127.0.0.1:{PORT}"
 FORM_TOKEN = token_urlsafe(24)
 LOGIN_TOKEN = token_urlsafe(24)
+USER_LOGOUT_TOKEN = token_urlsafe(24)
 PAGE_SIZE = 40
 ORDER_PAGE_SIZES = (40, 100, 200)
 ORDER_CODE = re.compile(r"TMS[0-9A-F]{12}")
@@ -650,14 +651,28 @@ class Handler(BaseHTTPRequestHandler):
         notice = f"<p class='notice notice-error' role='alert'>{escape(error)}</p>" if error else ""
         shop = escape(getattr(self.server, "shop_name", "GoKu Shop"))
         content = (f"<main class='login-screen'><section class='panel login-panel'><p>{shop}</p>"
-                   "<h1>Đăng nhập quản trị</h1>" + notice
+                   "<h1>Đăng nhập</h1>" + notice
                    + "<form class='config-form' method='post' action='/login'>"
                    f"<input type='hidden' name='csrf' value='{LOGIN_TOKEN}'>"
                    f"<input type='hidden' name='next' value='{escape(destination)}'>"
                    "<label>Tên đăng nhập <input name='username' autocomplete='username' maxlength='64' required></label>"
                    "<label>Mật khẩu <input type='password' name='password' autocomplete='current-password' maxlength='256' required></label>"
                    "<button>Đăng nhập</button></form></section></main>")
-        self.send_html(document("Đăng nhập quản trị", content), code)
+        self.send_html(document("Đăng nhập", content), code)
+
+    def account_page(self, account):
+        bot_username = getattr(self.server, "bot_username", "")
+        bot_link = ""
+        if re.fullmatch(r"[A-Za-z0-9_]{5,32}", bot_username):
+            bot_link = (f"<a class='outline-button' href='https://t.me/{bot_username}' target='_blank' "
+                        "rel='noopener noreferrer'>Mở cửa hàng trên Telegram</a>")
+        name = escape(account.username)
+        content = ("<main class='login-screen'><section class='panel login-panel'><h1>Tài khoản của bạn</h1>"
+                   f"<p class='context'>Đã đăng nhập với tên <strong>{name}</strong>.</p>"
+                   "<form class='adjustment-buttons' method='post' action='/logout'>"
+                   f"<input type='hidden' name='csrf' value='{USER_LOGOUT_TOKEN}'>{bot_link}"
+                   "<button class='secondary'>Đăng xuất</button></form></section></main>")
+        self.send_html(document("Tài khoản", content))
 
     def bot_config_page(self, config, tab, *, saved=False, verify=False, error="", code=200):
         controls = "".join(
@@ -746,16 +761,27 @@ class Handler(BaseHTTPRequestHandler):
             return
         target = urlsplit(self.path)
         query = parse_qs(target.query)
-        active_session = self.server.auth.active(session_from_cookie(self.headers.get("Cookie", "")))
+        account = self.server.auth.active(session_from_cookie(self.headers.get("Cookie", "")))
         if target.path == "/login":
             destination = login_destination(query.get("next", ["/"])[0])
-            if active_session:
-                self.redirect(destination)
+            if account:
+                self.redirect(destination if account.is_admin else "/account")
             else:
                 self.login_page(destination)
             return
-        if not active_session:
+        if not account:
             self.redirect("/login?" + urlencode({"next": login_destination(self.path)}))
+            return
+        if not account.is_admin:
+            if target.path == "/account":
+                self.account_page(account)
+            elif target.path == "/":
+                self.redirect("/account")
+            else:
+                self.send_error(403)
+            return
+        if target.path == "/account":
+            self.redirect("/")
             return
         if target.path == "/bot-config":
             tab = query.get("tab", ["telegram"])[0]
@@ -841,9 +867,11 @@ class Handler(BaseHTTPRequestHandler):
         target = urlsplit(self.path)
         login = target.path == "/login"
         current = session_from_cookie(self.headers.get("Cookie", ""))
-        if not login and not self.server.auth.active(current):
+        account = None if login else self.server.auth.active(current)
+        if not login and (not account or (not account.is_admin and target.path != "/logout")):
             self.send_error(403)
             return
+        csrf = LOGIN_TOKEN if login else FORM_TOKEN if account.is_admin else USER_LOGOUT_TOKEN
         config_request = target.path == "/bot-config"
         try:
             length = int(self.headers.get("Content-Length", 0))
@@ -851,7 +879,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
             fields = parse_qs(self.rfile.read(length).decode("utf8"), keep_blank_values=True,
                               max_num_fields=12 if config_request else 8)
-            if fields.get("csrf") != [LOGIN_TOKEN if login else FORM_TOKEN]:
+            if fields.get("csrf") != [csrf]:
                 self.send_error(403)
                 return
         except ValueError:
@@ -869,8 +897,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             token, status = self.server.auth.login(username, password)
             if token:
+                account = self.server.auth.active(token)
                 self.server.auth.logout(current)
-                self.redirect(destination, cookie=session_cookie(token))
+                self.redirect(destination if account.is_admin else "/account", cookie=session_cookie(token))
             else:
                 error = "Thử đăng nhập lại sau 30 giây." if status == 429 else "Tên đăng nhập hoặc mật khẩu chưa đúng."
                 self.login_page(destination, status, error)
@@ -1047,7 +1076,7 @@ def main():
     if database is None or not database.is_file():
         raise SystemExit("Điền đường dẫn SQLite của bot vào SHOP_DATABASE trong .env.")
     try:
-        auth = AdminAuth(values.get("ADMIN_WEB_USERNAME", "admin"), values.get("ADMIN_WEB_PASSWORD_HASH", ""))
+        auth = AdminAuth.from_config(values)
     except ValueError as error:
         raise SystemExit(str(error)) from None
     with ThreadingHTTPServer(("127.0.0.1", PORT), Handler) as server:

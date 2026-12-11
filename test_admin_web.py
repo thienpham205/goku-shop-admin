@@ -10,7 +10,8 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 import admin_web
-from admin_auth import AdminAuth, password_hash
+from admin_auth import AdminAuth, add_user, password_hash
+from bot_configuration import parse_dotenv
 from sepay import Sepay
 from sepay_orders import BankOrders
 from shop_store import ShopStore
@@ -38,7 +39,15 @@ class AdminWebTests(TestCase):
 
             with ThreadingHTTPServer(("127.0.0.1", 0), admin_web.Handler) as server:
                 server.database = Path(directory) / "shop.sqlite3"
-                server.auth = AdminAuth("fixture", password_hash("fixture-password"))
+                env = Path(directory) / "admin.env"
+                admin_hash = password_hash("fixture-password")
+                env.write_text(f"ADMIN_WEB_USERNAME=fixture\nADMIN_WEB_PASSWORD_HASH={admin_hash}\n", encoding="utf-8")
+                add_user(env, "fixture-customer", password_hash("fixture-customer-password"))
+                stored = env.read_text(encoding="utf-8")
+                self.assertNotIn("fixture-customer-password", stored)
+                self.assertEqual(parse_dotenv(stored)["ADMIN_WEB_PASSWORD_HASH"], admin_hash)
+                server.auth = AdminAuth.from_config(parse_dotenv(stored))
+                server.bot_username = "ExampleShopBot"
                 server.sepay = Sepay("", "")
                 origin = f"http://127.0.0.1:{server.server_port}"
                 worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
@@ -47,10 +56,12 @@ class AdminWebTests(TestCase):
                     with patch.multiple(admin_web, PORT=server.server_port, ORIGIN=origin):
                         cookie = ""
 
-                        def request(path, data=None, valid=True):
+                        def request(path, data=None, valid=True, *, customer=False):
                             nonlocal cookie
                             with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=3)) as client:
                                 token = admin_web.LOGIN_TOKEN if path == "/login" else admin_web.FORM_TOKEN
+                                if customer and path == "/logout":
+                                    token = admin_web.USER_LOGOUT_TOKEN
                                 form = None if data is None else data | {"csrf": token if valid else ""}
                                 body = None if form is None else urlencode(form)
                                 client.request("GET" if body is None else "POST", path, body, {
@@ -66,8 +77,17 @@ class AdminWebTests(TestCase):
                         self.assertEqual(request("/bot-config", {"SHOP_NAME": "Unauthorized"})[0], 403)
                         status, login = request("/login")
                         self.assertEqual(status, 200)
-                        self.assertIn("Đăng nhập quản trị", login)
+                        self.assertIn("Đăng nhập", login)
                         self.assertNotIn("Gói GPT", login)
+                        customer_login = {"username": "fixture-customer", "password": "fixture-customer-password",
+                                          "next": "/bot-config"}
+                        self.assertEqual(request("/login", customer_login)[0], 303)
+                        self.assertIn("https://t.me/ExampleShopBot", request("/account")[1])
+                        self.assertEqual(request("/orders?export=csv")[0], 403)
+                        self.assertEqual(request("/bot-config")[0], 403)
+                        self.assertEqual(request("/visitors/200", {"action": "credit"})[0], 403)
+                        self.assertEqual(request("/logout", {})[0], 403)
+                        self.assertEqual(request("/logout", {}, customer=True)[0], 303)
                         self.assertEqual(request("/login", {"username": "fixture", "password": "wrong"})[0], 401)
                         credentials = {"username": "fixture", "password": "fixture-password"}
                         self.assertEqual(request("/login", credentials, valid=False)[0], 403)
