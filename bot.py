@@ -16,11 +16,13 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
+from binance_topups import (BINANCE_CHANNELS, USDT_UNIT, BinanceError, BinanceTopups, binance_transfer_for,
+                            usdt_label, usdt_units)
 from bot_i18n import EN_ORDER_STATES, EN_TOPUP_STATES, LANGUAGES, MESSAGES, translator
 from catalog_navigation import BRAND_MARKERS, BRANDS, brand_sort_key, product_brand, search_text
 from sepay import Sepay, SepayError
-from sepay_orders import (BankOrders, MAX_TOPUP, QUOTE_SECONDS, STATES, TOPUP_STATES, VN_TIME, SupplierFundsUnavailable,
-                          fetch_qr_image, qr_details, transfer_for)
+from sepay_orders import (BankOrders, MAX_TOPUP, MAX_WITHDRAWAL, QUOTE_SECONDS, STATES, TOPUP_STATES, VN_TIME,
+                          WITHDRAWAL_CODE, SupplierFundsUnavailable, fetch_qr_image, qr_details, transfer_for)
 from shop_store import ShopStore
 from supplier import (GROUPS, CatalogError, SupplierCatalog, SupplierProduct, accepts_quantity, fetch_balance, fetch_products,
                       fulfill_order, purchase_fields, purchase_parameters, sale_cost, source_ref, valid_purchase_input)
@@ -77,6 +79,7 @@ class Settings:
     qr_account: str = ""
     qr_bank: str = ""
     qr_prefix: str = ""
+    binance: BinanceTopups | None = None
 
     @classmethod
     def load(cls):
@@ -107,7 +110,7 @@ class Settings:
                          values.get("SEPAY_BANK_ACCOUNT_ID", "").strip(),
                          values.get("SEPAY_SANDBOX", "0") == "1"),
                    values.get("SEPAY_QR_ACCOUNT", "").strip(), values.get("SEPAY_QR_BANK", "").strip(),
-                   values.get("SEPAY_QR_PREFIX", "").strip())
+                   values.get("SEPAY_QR_PREFIX", "").strip(), None if test else BinanceTopups.from_config(values))
 
 
 class TelegramError(Exception):
@@ -340,6 +343,7 @@ class ShopBot:
         self.bank_orders = bank_orders
         self.bank_job = None
         self.topup_prompts = {}
+        self.crypto_topup_prompts = {}
         self.purchase_drafts = {}
         self.balance_retry_after = 0
 
@@ -854,7 +858,7 @@ class ShopBot:
         settings = self.settings
         return bool(settings.sepay and settings.sepay.ready and settings.qr_account and settings.qr_bank)
 
-    def wallet(self, chat):
+    def wallet(self, chat, message_id=None):
         language = self.store.language(chat)
         t = translator(language)
         states = EN_TOPUP_STATES if language == "en" else TOPUP_STATES
@@ -870,19 +874,71 @@ class ShopBot:
                 action = t(f"wallet_{row['kind']}")
                 lines.append(f"{action} · {sign}{vnd(abs(row['delta']))} · <code>{row['reference']}</code>")
         rows = [[button(t("add_to_wallet"), "topup")]]
+        binance = self.settings.binance
+        crypto_channels = [channel for channel in BINANCE_CHANNELS
+                           if (binance and binance.ready(channel)) or chat in self.settings.admin_ids]
+        rows.extend([button(t(channel), f"bt:{channel}")] for channel in crypto_channels)
+        rows.append([button(t("withdraw"), "withdraw")])
         for row in self.bank_orders.topups(chat):
             if row["state"] in {"pending", "review"}:
                 expired = row["state"] == "pending" and row["created"] + QUOTE_SECONDS <= time()
                 state = t("expired") if expired else states[row["state"]]
-                rows.append([button(f"{row['code']} · {vnd(row['amount'])} · {state}", f"wt:{row['code']}")])
-        rows.append([button(t("menu"), "home")])
-        self.send(chat, "\n".join(lines), parse_mode="HTML", protect_content=True, reply_markup=keyboard(*rows))
+                amount = usdt_label(row["crypto_units"]) if row["channel"] in BINANCE_CHANNELS else vnd(row["amount"])
+                rows.append([button(f"{row['code']} · {amount} · {state}", f"wt:{row['code']}")])
+        for row in self.bank_orders.withdrawals(chat):
+            state = t(f"withdraw_{row['state']}")
+            rows.append([button(f"{row['code']} · {vnd(row['amount'])} · {state}", f"wdr:{row['code']}")])
+        rows.append([button(t("wallet_refresh"), "walletrefresh"), button(t("menu"), "home")])
+        if type(message_id) is int:
+            self.show(chat, "\n".join(lines), rows, message_id, parse_mode="HTML")
+        else:
+            self.send(chat, "\n".join(lines), parse_mode="HTML", protect_content=True, reply_markup=keyboard(*rows))
+
+    def prompt_withdrawal(self, chat):
+        t = translator(self.store.language(chat))
+        if not self.bank_orders:
+            self.send(chat, t("wallet_unavailable"))
+            return
+        self.send(chat, t("withdraw_prompt"), protect_content=True, reply_markup={"force_reply": True})
+
+    def request_withdrawal(self, chat, message_id, text):
+        t = translator(self.store.language(chat))
+        if not self.bank_orders:
+            return
+        try:
+            amount, bank, account, holder = (part.strip() for part in text.split("|"))
+            if not re.fullmatch(r"[0-9]{1,9}|[0-9]{1,3}(?:[.,][0-9]{3}){1,2}", amount):
+                raise ValueError
+            if not bank.isprintable() or not holder.isprintable():
+                raise ValueError
+            status, row = self.bank_orders.request_withdrawal(
+                chat, message_id, int(amount.replace(".", "").replace(",", "")), bank, account, holder
+            )
+        except ValueError:
+            self.send(chat, t("withdraw_invalid", max=vnd(MAX_WITHDRAWAL)))
+            return
+        if status == "balance":
+            self.send(chat, t("withdraw_balance", balance=vnd(self.bank_orders.balance(chat))), protect_content=True)
+            return
+        self.withdrawal_status(chat, row["code"])
+
+    def withdrawal_status(self, chat, code):
+        t = translator(self.store.language(chat))
+        row = self.bank_orders.withdrawal(code, chat) if self.bank_orders else None
+        if row is None:
+            self.send(chat, t("withdraw_missing"))
+            return
+        state = t(f"withdraw_{row['state']}")
+        balance = vnd(self.bank_orders.balance(chat))
+        text = f"{code} · {vnd(row['amount'])}\n{state}\n{t('wallet_balance')} {balance}"
+        self.send(chat, text, protect_content=True, reply_markup=keyboard([button(t("your_wallet"), "wallet")]))
 
     def prompt_topup(self, chat):
         t = translator(self.store.language(chat))
         if not self.bank_orders or not self.sepay_ready():
             self.send(chat, t("topup_unavailable"))
             return
+        self.crypto_topup_prompts.pop(chat, None)
         self.send(chat, t("topup_prompt"), reply_markup={"force_reply": True, "input_field_placeholder": t("amount_placeholder")})
         now = monotonic()
         self.topup_prompts = {key: expiry for key, expiry in self.topup_prompts.items() if expiry > now}
@@ -908,6 +964,57 @@ class ShopBot:
             return
         self.send_topup_qr(chat, topup)
 
+    def prompt_crypto_topup(self, chat, channel):
+        t = translator(self.store.language(chat))
+        binance = self.settings.binance
+        if not self.bank_orders or not binance or not binance.ready(channel):
+            self.send(chat, t("binance_unavailable"))
+            return
+        now = monotonic()
+        result = self.send(chat, t("usdt_prompt", method=BINANCE_CHANNELS[channel], rate=vnd(binance.rate)),
+                           reply_markup={"force_reply": True, "input_field_placeholder": t("usdt_placeholder")})
+        self.topup_prompts.pop(chat, None)
+        self.crypto_topup_prompts = {user: prompt for user, prompt in self.crypto_topup_prompts.items() if prompt[1] > now}
+        self.crypto_topup_prompts[chat] = (channel, now + 600, result["message_id"])
+
+    def create_crypto_topup(self, chat, channel, text):
+        t = translator(self.store.language(chat))
+        binance = self.settings.binance
+        if not self.bank_orders or not binance or not binance.ready(channel):
+            self.send(chat, t("binance_unavailable"))
+            return
+        units = usdt_units(text.replace(",", ".")) if re.fullmatch(r"[0-9]{1,6}(?:[.,][0-9]{1,2})?", text) else None
+        if not units or units * binance.rate // USDT_UNIT > MAX_TOPUP:
+            self.send(chat, t("usdt_invalid", max=vnd(MAX_TOPUP)))
+            return
+        try:
+            receiver, minimum = binance.destination(channel)
+        except BinanceError:
+            self.send(chat, t("binance_unavailable"))
+            return
+        if units < minimum:
+            self.send(chat, t("usdt_below_minimum", minimum=usdt_label(minimum)))
+            return
+        topup = self.bank_orders.create_crypto_topup(chat, units, channel, receiver, binance.rate)
+        if not topup:
+            self.send(chat, t("crypto_quote_unavailable"))
+            return
+        self.crypto_topup_prompts.pop(chat, None)
+        self.send_crypto_topup(chat, topup)
+
+    def send_crypto_topup(self, chat, row):
+        t = translator(self.store.language(chat))
+        expires = datetime.fromtimestamp(row["created"] + QUOTE_SECONDS, VN_TIME).strftime("%H:%M %d/%m")
+        receiver_label = t("binance_pay_recipient" if row["channel"] == "binance_pay" else "binance_bep20_recipient")
+        amount = usdt_label(row["crypto_units"])
+        text = t("crypto_quote", method=BINANCE_CHANNELS[row["channel"]], code=row["code"], amount=amount,
+                 credit=vnd(row["amount"]), rate=vnd(row["vnd_per_usdt"]), label=receiver_label,
+                 receiver=escape(row["receiver"]), expires=expires)
+        rows = [[{"text": t("copy_crypto_receiver"), "copy_text": {"text": row["receiver"]}},
+                 {"text": t("copy_crypto_amount"), "copy_text": {"text": amount.split()[0]}}],
+                [button(t("check_topup"), f"wt:{row['code']}"), button(t("your_wallet"), "wallet")]]
+        self.send(chat, text, parse_mode="HTML", protect_content=True, reply_markup=keyboard(*rows))
+
     def send_topup_qr(self, chat, row):
         t = translator(self.store.language(chat))
         memo_caption = f"<b>{t('topup_title')}</b>"
@@ -927,12 +1034,19 @@ class ShopBot:
         if row["state"] == "pending":
             if row["created"] + QUOTE_SECONDS <= time():
                 status = t("transfer_expired")
+            elif row["channel"] in BINANCE_CHANNELS:
+                if resend:
+                    self.send_crypto_topup(chat, row)
+                    return
+                rows.insert(0, [button(t("binance_show_details"), f"wr:{code}")])
             elif resend and self.sepay_ready():
                 self.send_topup_qr(chat, row)
                 return
             else:
                 rows.insert(0, [button(t("show_qr"), f"wr:{code}")])
-        text = f"{code} · {vnd(row['amount'])}\n{status}"
+        payment = (f"{usdt_label(row['crypto_units'])} → {vnd(row['amount'])}"
+                   if row["channel"] in BINANCE_CHANNELS else vnd(row["amount"]))
+        text = f"{code} · {payment}\n{status}"
         if row["state"] == "credited":
             text += f"\n{t('wallet_balance')} {vnd(self.bank_orders.balance(chat))}."
         if row["state"] == "review":
@@ -1235,6 +1349,7 @@ class ShopBot:
         self.api.call("answerCallbackQuery", callback_query_id=query["id"])
         if message.get("chat", {}).get("id") != chat:
             return
+        self.store.remember_customer(query["from"])
         action, _, value = query.get("data", "").partition(":")
         message_id = None if message.get("photo") else message.get("message_id")
         if action == "home":
@@ -1268,8 +1383,16 @@ class ShopBot:
             self.purchases(chat, "")
         elif action == "wallet":
             self.wallet(chat)
+        elif action == "walletrefresh":
+            self.wallet(chat, message_id)
         elif action == "topup":
             self.prompt_topup(chat)
+        elif action == "withdraw":
+            self.prompt_withdrawal(chat)
+        elif action == "wdr" and WITHDRAWAL_CODE.fullmatch(value):
+            self.withdrawal_status(chat, value)
+        elif action == "bt" and value in BINANCE_CHANNELS:
+            self.prompt_crypto_topup(chat, value)
         elif action in {"wt", "wr"} and TOPUP_ID.fullmatch(value):
             self.topup_status(chat, value, resend=action == "wr")
         elif action == "support":
@@ -1335,6 +1458,9 @@ class ShopBot:
         if message.get("chat", {}).get("type") != "private":
             return
         chat = message["chat"]["id"]
+        sender = message.get("from") or message["chat"]
+        if sender.get("id") == chat:
+            self.store.remember_customer(sender)
         payment = message.get("successful_payment")
         if payment and payment["currency"] == "XTR":
             self.store.accept_payment(payment["invoice_payload"], chat, payment["total_amount"],
@@ -1348,6 +1474,15 @@ class ShopBot:
         replied = message.get("reply_to_message", {})
         sender = replied.get("from", {})
         bot_reply = sender.get("is_bot") and sender.get("username", "").casefold() == self.username.casefold()
+        if (text and not text.startswith("/") and bot_reply and replied.get("text") in MESSAGES["withdraw_prompt"]
+                and type(message.get("message_id")) is int):
+            self.request_withdrawal(chat, message["message_id"], text)
+            return
+        crypto_prompt = self.crypto_topup_prompts.get(chat)
+        if (text and not text.startswith("/") and crypto_prompt and crypto_prompt[1] > monotonic()
+                and (not replied or (bot_reply and replied.get("message_id") == crypto_prompt[2]))):
+            self.create_crypto_topup(chat, crypto_prompt[0], text)
+            return
         draft = self.purchase_drafts.get(chat)
         if text and not text.startswith("/") and draft and draft.prompt_id is not None:
             prompted_reply = bot_reply and replied.get("message_id") == draft.prompt_id
@@ -1388,6 +1523,8 @@ class ShopBot:
             self.purchases(chat, args)
         elif command == "/vi":
             self.wallet(chat)
+        elif command == "/rut":
+            self.prompt_withdrawal(chat)
         elif command == "/nap":
             if args:
                 self.create_topup(chat, args)
@@ -1396,6 +1533,7 @@ class ShopBot:
         elif command == "/huy":
             cancelled_purchase = self.purchase_drafts.pop(chat, None) is not None
             self.topup_prompts.pop(chat, None)
+            self.crypto_topup_prompts.pop(chat, None)
             t = translator(self.store.language(chat))
             self.send(chat, t("purchase_cancelled" if cancelled_purchase else "topup_cancelled"))
         elif command == "/paysupport":
@@ -1420,7 +1558,7 @@ class ShopBot:
             self.bank_job = None
             result = future.result()
             if job.get("kind") == "topup":
-                self.bank_orders.record_topup(job["code"], result)
+                self.bank_orders.record_topup(job["code"], result, channel=job["channel"])
             elif job["state"] == "pending":
                 self.bank_orders.record_transfer(job["code"], result)
             else:
@@ -1441,9 +1579,21 @@ class ShopBot:
                 self.bank_orders.topup_notified(deposit["code"], False)
             else:
                 self.bank_orders.topup_notified(deposit["code"], True)
+        withdrawal = self.bank_orders.withdrawal_notice()
+        if withdrawal:
+            try:
+                self.withdrawal_status(withdrawal["buyer"], withdrawal["code"])
+            except TelegramError:
+                self.bank_orders.withdrawal_notified(withdrawal["code"], False)
+            else:
+                self.bank_orders.withdrawal_notified(withdrawal["code"], True)
         job = self.bank_orders.next_job()
         if job:
-            if job["state"] == "pending":
+            if job.get("kind") == "topup" and job["channel"] in BINANCE_CHANNELS:
+                if not self.settings.binance or not self.settings.binance.can_read:
+                    return False
+                work = self.executor.submit(binance_transfer_for, self.settings.binance, job)
+            elif job["state"] == "pending":
                 if not self.settings.sepay or not self.settings.sepay.ready:
                     return False
                 work = self.executor.submit(transfer_for, self.settings.sepay, job)
@@ -1544,10 +1694,9 @@ def main():
             {"command": "orders", "description": "Đơn hàng và mã đã mua"},
             {"command": "vi", "description": "Xem số dư ví"},
             {"command": "nap", "description": "Nạp vào ví qua SePay"},
+            {"command": "rut", "description": "Yêu cầu rút tiền từ ví"},
             {"command": "lang", "description": "Ngôn ngữ / Language"},
             {"command": "paysupport", "description": "Hỗ trợ thanh toán"},
-            {"command": "source", "description": "Danh mục sản phẩm từ nguồn"},
-            {"command": "id", "description": "Xem Telegram ID của bạn"},
         ])
         DATA.mkdir(exist_ok=True)
         path = DATA / (f"shop-test-{identity['id']}.sqlite3" if settings.test else f"shop-{identity['id']}.sqlite3")

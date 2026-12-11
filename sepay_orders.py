@@ -1,18 +1,25 @@
 """Đơn chuyển khoản SePay, xác nhận theo tài khoản nhận, mã và số tiền."""
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
-from secrets import token_hex
+from secrets import choice, token_hex
 from time import time
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from binance_topups import BINANCE_CHANNELS, USDT_UNIT
 from sepay import TOPUP_CODE, SepayError
 from supplier import AWAITING_SUPPLIER_FUNDS, purchase_parameters, sale_cost, source_ref
 
 QUOTE_SECONDS = 30 * 60
 RECONCILE_SECONDS = 3 * 86400
 MAX_TOPUP = 100_000_000
+MAX_WITHDRAWAL = MAX_TOPUP
+WITHDRAWAL_CODE = re.compile(r"TMSR[0-9A-F]{12}")
+PAYOUT_REFERENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _./-]{0,79}")
+WITHDRAWAL_STATES = {"pending": "Chờ xử lý", "processing": "Đang xử lý",
+                     "paid": "Đã chuyển tiền", "rejected": "Đã hoàn vào ví"}
 TOPUP_STATES = {"pending": "Chờ chuyển khoản", "credited": "Đã cộng ví",
                 "review": "Cần đối soát", "expired": "Đã hết hạn"}
 VN_TIME = timezone(timedelta(hours=7))
@@ -27,6 +34,19 @@ STATES = {
 
 class SupplierFundsUnavailable(Exception):
     pass
+
+
+WALLET_LEDGER = """
+    CREATE TABLE IF NOT EXISTS wallet_ledger (
+        id INTEGER PRIMARY KEY,
+        buyer INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('topup','purchase','refund','withdrawal','withdrawal_return')),
+        reference TEXT NOT NULL,
+        delta INTEGER NOT NULL CHECK(delta <> 0),
+        created INTEGER NOT NULL,
+        UNIQUE(kind, reference)
+    );
+"""
 
 
 class BankOrders:
@@ -72,23 +92,51 @@ class BankOrders:
             );
             CREATE INDEX IF NOT EXISTS wallet_topups_work ON wallet_topups(state, checked_after);
             CREATE INDEX IF NOT EXISTS wallet_topups_buyer ON wallet_topups(buyer, created);
-            CREATE TABLE IF NOT EXISTS wallet_ledger (
-                id INTEGER PRIMARY KEY,
+            CREATE TABLE IF NOT EXISTS wallet_withdrawals (
+                code TEXT PRIMARY KEY,
                 buyer INTEGER NOT NULL,
-                kind TEXT NOT NULL CHECK(kind IN ('topup','purchase','refund')),
-                reference TEXT NOT NULL,
-                delta INTEGER NOT NULL CHECK(delta <> 0),
+                request_message INTEGER NOT NULL,
+                amount INTEGER NOT NULL CHECK(amount > 0),
+                bank TEXT NOT NULL,
+                account TEXT NOT NULL,
+                holder TEXT NOT NULL,
+                state TEXT NOT NULL CHECK(state IN ('pending','processing','paid','rejected')),
                 created INTEGER NOT NULL,
-                UNIQUE(kind, reference)
+                updated INTEGER NOT NULL,
+                payout_reference TEXT UNIQUE COLLATE NOCASE,
+                notice_after INTEGER NOT NULL DEFAULT 0,
+                notified INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(buyer, request_message)
             );
-            CREATE INDEX IF NOT EXISTS wallet_ledger_buyer ON wallet_ledger(buyer, id);
-        """)
+            CREATE INDEX IF NOT EXISTS wallet_withdrawals_buyer ON wallet_withdrawals(buyer, created);
+        """ + WALLET_LEDGER)
         with self.transaction():
+            ledger_sql = self.db.execute("SELECT sql FROM sqlite_master WHERE name='wallet_ledger'").fetchone()[0]
+            if "'withdrawal'" not in ledger_sql:
+                self.db.execute("ALTER TABLE wallet_ledger RENAME TO wallet_ledger_legacy")
+                self.db.execute(WALLET_LEDGER)
+                self.db.execute("INSERT INTO wallet_ledger SELECT * FROM wallet_ledger_legacy")
+                self.db.execute("DROP TABLE wallet_ledger_legacy")
+            self.db.execute("CREATE INDEX IF NOT EXISTS wallet_ledger_buyer ON wallet_ledger(buyer, id)")
+            topup_columns = {row["name"] for row in self.db.execute("PRAGMA table_info(wallet_topups)")}
+            for column, definition in (("channel", "TEXT NOT NULL DEFAULT 'sepay'"), ("crypto_units", "INTEGER"),
+                                       ("receiver", "TEXT"), ("vnd_per_usdt", "INTEGER")):
+                if column not in topup_columns:
+                    self.db.execute(f"ALTER TABLE wallet_topups ADD COLUMN {column} {definition}")
+            self.db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS wallet_topups_crypto_quote
+                                ON wallet_topups(channel,receiver,crypto_units) WHERE crypto_units IS NOT NULL""")
             order_columns = {row["name"] for row in self.db.execute("PRAGMA table_info(bank_orders)")}
             if "quantity" not in order_columns:
                 self.db.execute("ALTER TABLE bank_orders ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1")
             if "purchase_data" not in order_columns:
                 self.db.execute("""ALTER TABLE bank_orders ADD COLUMN purchase_data TEXT NOT NULL DEFAULT '{"quantity":1}'""")
+            if "received_amount" not in order_columns:
+                self.db.execute("ALTER TABLE bank_orders ADD COLUMN received_amount INTEGER")
+                self.db.execute("""
+                    UPDATE bank_orders SET received_amount=amount
+                    WHERE transaction_id IS NOT NULL AND state IN
+                        ('paid','sending','fulfilled','supplier_pending','awaiting_supplier_funds','refunded')
+                """)
             columns = {row["name"] for row in self.db.execute("PRAGMA table_info(bank_checkouts)")}
             legacy = bool(columns) and "product_ref" not in columns
             if legacy:
@@ -208,6 +256,75 @@ class BankOrders:
             SELECT kind, reference, delta FROM wallet_ledger WHERE buyer=? ORDER BY id DESC LIMIT 8
         """, (buyer,)).fetchall()
 
+    def withdrawal(self, code, buyer):
+        return self.db.execute("SELECT * FROM wallet_withdrawals WHERE code=? AND buyer=?", (code, buyer)).fetchone()
+
+    def withdrawals(self, buyer):
+        return self.db.execute("""
+            SELECT * FROM wallet_withdrawals WHERE buyer=? ORDER BY created DESC, rowid DESC LIMIT 5
+        """, (buyer,)).fetchall()
+
+    def request_withdrawal(self, buyer, message_id, amount, bank, account, holder):
+        if (type(amount) is not int or not 1 <= amount <= MAX_WITHDRAWAL
+                or not 2 <= len(bank) <= 60 or not re.fullmatch(r"[0-9]{5,24}", account)
+                or not 2 <= len(holder) <= 80):
+            raise ValueError("Thông tin rút tiền không hợp lệ.")
+        now = int(time())
+        with self.transaction():
+            existing = self.db.execute("""
+                SELECT * FROM wallet_withdrawals WHERE buyer=? AND request_message=?
+            """, (buyer, message_id)).fetchone()
+            if existing:
+                return "existing", existing
+            if self.balance(buyer) < amount:
+                return "balance", None
+            code = "TMSR" + token_hex(6).upper()
+            self.db.execute("""
+                INSERT INTO wallet_withdrawals(code,buyer,request_message,amount,bank,account,holder,state,created,updated)
+                VALUES (?,?,?,?,?,?,?,'pending',?,?)
+            """, (code, buyer, message_id, amount, bank, account, holder, now, now))
+            self.db.execute("""
+                INSERT INTO wallet_ledger(buyer,kind,reference,delta,created) VALUES (?,'withdrawal',?,?,?)
+            """, (buyer, code, -amount, now))
+            return "created", self.withdrawal(code, buyer)
+
+    def resolve_withdrawal(self, code, state, reference="", *, not_sent=False):
+        if state not in {"processing", "paid", "rejected"}:
+            raise ValueError("Thao tác không hợp lệ.")
+        if state == "paid" and not PAYOUT_REFERENCE.fullmatch(reference):
+            raise ValueError("Nhập mã giao dịch ngân hàng hợp lệ.")
+        now = int(time())
+        with self.transaction():
+            row = self.db.execute("SELECT * FROM wallet_withdrawals WHERE code=?", (code,)).fetchone()
+            expected = {"processing": "pending", "paid": "processing",
+                        "rejected": "processing" if not_sent else "pending"}
+            if not row or row["state"] != expected[state]:
+                return False
+            if state == "paid" and self.db.execute(
+                "SELECT 1 FROM wallet_withdrawals WHERE payout_reference=?", (reference,)
+            ).fetchone():
+                raise ValueError("Mã giao dịch ngân hàng đã dùng cho yêu cầu khác.")
+            self.db.execute("""
+                UPDATE wallet_withdrawals SET state=?, updated=?, payout_reference=?, notified=0, notice_after=0
+                WHERE code=?
+            """, (state, now, reference if state == "paid" else None, code))
+            if state == "rejected":
+                self.db.execute("""
+                    INSERT INTO wallet_ledger(buyer,kind,reference,delta,created) VALUES (?,'withdrawal_return',?,?,?)
+                """, (row["buyer"], code, row["amount"], now))
+            return True
+
+    def withdrawal_notice(self):
+        return self.db.execute("""
+            SELECT * FROM wallet_withdrawals WHERE state IN ('paid','rejected') AND notified=0 AND notice_after<=?
+            ORDER BY updated LIMIT 1
+        """, (int(time()),)).fetchone()
+
+    def withdrawal_notified(self, code, sent):
+        with self.db:
+            self.db.execute("UPDATE wallet_withdrawals SET notified=?, notice_after=? WHERE code=?",
+                            (sent, 0 if sent else int(time()) + 60, code))
+
     def topups(self, buyer=None):
         if buyer is None:
             return self.db.execute("SELECT * FROM wallet_topups ORDER BY created DESC, rowid DESC LIMIT 60").fetchall()
@@ -218,17 +335,20 @@ class BankOrders:
     def topup(self, code, buyer):
         return self.db.execute("SELECT * FROM wallet_topups WHERE code=? AND buyer=?", (code,buyer)).fetchone()
 
+    def pending_topups(self, buyer, now):
+        return self.db.execute("""
+            SELECT * FROM wallet_topups WHERE buyer=? AND state='pending' AND created>?
+            ORDER BY created DESC, rowid DESC
+        """, (buyer, now - QUOTE_SECONDS)).fetchall()
+
     def create_topup(self, buyer, amount):
         if type(amount) is not int or not 1 <= amount <= MAX_TOPUP:
             raise ValueError("Số tiền nạp không hợp lệ.")
         now = int(time())
         with self.transaction():
-            pending = self.db.execute("""
-                SELECT * FROM wallet_topups WHERE buyer=? AND state='pending' AND created>?
-                ORDER BY created DESC, rowid DESC
-            """, (buyer, now - QUOTE_SECONDS)).fetchall()
+            pending = self.pending_topups(buyer, now)
             for row in pending:
-                if row["amount"] == amount:
+                if row["channel"] == "sepay" and row["amount"] == amount:
                     return row
             if len(pending) >= 5:
                 return None
@@ -236,6 +356,40 @@ class BankOrders:
             self.db.execute("INSERT INTO wallet_topups (code,buyer,amount,created) VALUES (?,?,?,?)",
                             (code,buyer,amount,now))
             return self.topup(code,buyer)
+
+    def create_crypto_topup(self, buyer, requested_units, channel, receiver, rate):
+        cent = USDT_UNIT // 100
+        if (channel not in BINANCE_CHANNELS or not receiver or type(rate) is not int or rate < 1
+                or type(requested_units) is not int or requested_units < cent or requested_units % cent):
+            raise ValueError("Yêu cầu nạp USDT không hợp lệ.")
+        upper = min(requested_units + cent, ((MAX_TOPUP + 1) * USDT_UNIT - 1) // rate + 1)
+        if upper <= requested_units + 1:
+            return None
+        now = int(time())
+        with self.transaction():
+            pending = self.pending_topups(buyer, now)
+            for row in pending:
+                if (row["channel"] == channel and row["receiver"] == receiver and row["vnd_per_usdt"] == rate
+                        and requested_units < row["crypto_units"] < upper):
+                    return row
+            if len(pending) >= 5:
+                return None
+            used = {row[0] for row in self.db.execute("""
+                SELECT crypto_units FROM wallet_topups WHERE channel=? AND receiver=? AND crypto_units>? AND crypto_units<?
+            """, (channel, receiver, requested_units, upper))}
+            amounts = [units for units in range(requested_units + 1, upper) if units not in used]
+            if not amounts:
+                return None
+            units = choice(amounts)
+            amount = units * rate // USDT_UNIT
+            if amount < 1:
+                return None
+            code = "TMSW" + token_hex(6).upper()
+            self.db.execute("""
+                INSERT INTO wallet_topups (code,buyer,amount,created,channel,crypto_units,receiver,vnd_per_usdt)
+                VALUES (?,?,?,?,?,?,?,?)
+            """, (code, buyer, amount, now, channel, units, receiver, rate))
+            return self.topup(code, buyer)
 
     def order_for_checkout(self, buyer, checkout_message, reference):
         if checkout_message is None:
@@ -335,7 +489,7 @@ class BankOrders:
         transaction_id, amount, paid_at = transfer
         with self.transaction():
             changed = self.db.execute("""
-                UPDATE bank_orders SET state=?, notified=0, checked_after=0
+                UPDATE bank_orders SET state=?, notified=0, checked_after=0, received_amount=amount
                 WHERE code=? AND state='review' AND attempts>0 AND provider_code IS NULL AND delivery IS NULL
                   AND transaction_id=? AND amount=? AND paid_at=? AND paid_at>=created-60 AND paid_at<created+?
             """, (AWAITING_SUPPLIER_FUNDS, code, transaction_id, amount, paid_at, QUOTE_SECONDS)).rowcount
@@ -351,11 +505,11 @@ class BankOrders:
             self.db.execute("""
                 UPDATE bank_orders SET state=CASE WHEN amount=? AND ?>=created-60
                     AND ?<created+? THEN 'paid' ELSE 'review' END,
-                    transaction_id=?, paid_at=?, confirmed_at=?, checked_after=0
+                    transaction_id=?, paid_at=?, confirmed_at=?, received_amount=?, checked_after=0
                 WHERE code=? AND state='pending'
-            """, (amount, paid_at, paid_at, QUOTE_SECONDS, transaction_id, paid_at, int(time()), code))
+            """, (amount, paid_at, paid_at, QUOTE_SECONDS, transaction_id, paid_at, int(time()), amount, code))
 
-    def record_topup(self, code, transfer):
+    def record_topup(self, code, transfer, *, channel="sepay"):
         if transfer is None:
             return
         transaction_id, amount, paid_at = transfer
@@ -363,15 +517,16 @@ class BankOrders:
             if self.transfer_used(transaction_id):
                 return
             row = self.db.execute("""
-                UPDATE wallet_topups SET state=CASE WHEN amount=? AND ?>=created-60
+                UPDATE wallet_topups SET state=CASE WHEN (CASE WHEN channel='sepay' THEN amount ELSE crypto_units END)=?
+                    AND ?>=created-CASE WHEN channel='sepay' THEN 60 ELSE 0 END
                     AND ?<created+? THEN 'credited' ELSE 'review' END,
                     transaction_id=?, received_amount=?, checked_after=0
-                WHERE code=? AND state='pending' RETURNING buyer, state
-            """, (amount,paid_at,paid_at,QUOTE_SECONDS,transaction_id,amount,code)).fetchone()
+                WHERE code=? AND state='pending' AND channel=? RETURNING buyer, state, amount
+            """, (amount,paid_at,paid_at,QUOTE_SECONDS,transaction_id,amount,code,channel)).fetchone()
             if row and row["state"] == "credited":
                 self.db.execute("""
                     INSERT INTO wallet_ledger(buyer,kind,reference,delta,created) VALUES (?,'topup',?,?,?)
-                """, (row["buyer"],code,amount,int(time())))
+                """, (row["buyer"],code,row["amount"],int(time())))
 
     def finish(self, job, result):
         state = {"rejected": "review", "queued": "paid"}.get(result.state, result.state)

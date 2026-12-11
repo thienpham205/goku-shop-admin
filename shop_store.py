@@ -19,6 +19,11 @@ class ShopStore:
                 user_id INTEGER PRIMARY KEY,
                 language TEXT NOT NULL CHECK (language IN ('vi', 'en'))
             );
+            CREATE TABLE IF NOT EXISTS bot_customers (
+                user_id INTEGER PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                username TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS categories (
                 id INTEGER PRIMARY KEY,
                 name TEXT NOT NULL COLLATE NOCASE UNIQUE
@@ -84,6 +89,18 @@ class ShopStore:
                 INSERT INTO bot_preferences (user_id, language) VALUES (?, ?)
                 ON CONFLICT(user_id) DO UPDATE SET language=excluded.language
             """, (user_id, language))
+
+    def remember_customer(self, user):
+        if not user.get("first_name"):
+            return
+        name = " ".join(filter(None, (user["first_name"], user.get("last_name"))))[:160]
+        username = user.get("username", "")[:64]
+        with self.db:
+            self.db.execute("""
+                INSERT INTO bot_customers VALUES (?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET display_name=excluded.display_name, username=excluded.username
+                WHERE display_name<>excluded.display_name OR username<>excluded.username
+            """, (user["id"], name, username))
 
     def upsert_product(self, sku, name, price, category=None):
         with self.transaction():

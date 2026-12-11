@@ -2,15 +2,18 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 from datetime import datetime
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Barrier
+from threading import Barrier, Thread
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
+import admin_web
 from bot import CatalogSync, Settings, ShopBot
 from sepay_orders import BankOrders, QUOTE_SECONDS, VN_TIME, SupplierFundsUnavailable
 from shop_store import ShopStore
@@ -384,3 +387,105 @@ class WalletTests(TestCase):
             statuses = list(executor.map(purchase, [21,22]))
         self.assertCountEqual(statuses, ["created", "balance"])
         self.assertEqual(self.orders.balance(200), 10_000)
+
+    def test_withdrawal_and_purchase_cannot_spend_same_balance(self):
+        deposit = self.orders.create_topup(200, 50_000)
+        self.orders.record_topup(deposit["code"], ("withdrawal-race", 50_000, deposit["created"]))
+        gate = Barrier(2)
+
+        def action(withdraw):
+            with closing(ShopStore(self.path)) as store:
+                orders = BankOrders(store)
+                gate.wait(timeout=4)
+                if withdraw:
+                    return orders.request_withdrawal(200, 91, 40_000, "VietinBank", "00123456789", "Fixture")[0]
+                return orders.create_wallet_order(200, self.product, 40_000, 90)[0]
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            self.assertCountEqual(executor.map(action, [True, False]), ["created", "balance"])
+        self.assertEqual(self.orders.balance(200), 10_000)
+
+    def test_existing_ledger_migration_preserves_balance(self):
+        deposit = self.orders.create_topup(200, 50_000)
+        self.orders.record_topup(deposit["code"], ("old-ledger", 50_000, deposit["created"]))
+        self.store.db.executescript("""
+            ALTER TABLE wallet_ledger RENAME TO temporary_ledger;
+            CREATE TABLE wallet_ledger (
+                id INTEGER PRIMARY KEY, buyer INTEGER NOT NULL,
+                kind TEXT NOT NULL CHECK(kind IN ('topup','purchase','refund')),
+                reference TEXT NOT NULL, delta INTEGER NOT NULL, created INTEGER NOT NULL,
+                UNIQUE(kind, reference)
+            );
+            INSERT INTO wallet_ledger SELECT * FROM temporary_ledger;
+            DROP TABLE temporary_ledger;
+        """)
+        updated = BankOrders(self.store)
+        self.assertEqual(updated.balance(200), 50_000)
+        self.assertEqual(updated.request_withdrawal(200, 91, 15_000, "VietinBank", "00123456789", "Fixture")[0], "created")
+        self.assertEqual(BankOrders(self.store).balance(200), 35_000)
+
+    def test_telegram_withdrawal_and_admin_lifecycle(self):
+        deposit = self.orders.create_topup(200, 100_000)
+        self.orders.record_topup(deposit["code"], ("fixture-admin", 100_000, deposit["created"]))
+        self.click("withdraw")
+        prompt, = self.api.sent("sendMessage")
+        message = {"message_id": 93, "chat": {"id": 200, "type": "private"},
+                   "from": {"id": 200, "first_name": "Nguyễn An", "username": "nguyen_an"},
+                   "text": "20.000 | VietinBank | 00123456789 | NGUYEN AN",
+                   "reply_to_message": {"text": prompt["text"], "from": {"is_bot": True, "username": "ExampleBot"}}}
+        self.bot.update({"message": message})
+        self.bot.update({"message": message})
+        row, = self.orders.withdrawals(200)
+        self.assertEqual(self.orders.balance(200), 80_000)
+        self.assertNotIn("00123456789", self.api.sent("sendMessage")[-1]["text"])
+        order = self.orders.create(200, self.product)
+        self.orders.record_transfer(order["code"], ("fixture-order", 40_000, order["created"]))
+        self.orders.finish(self.orders.next_job(), Fulfillment("fulfilled", "demo<account>", "DEMO123"))
+        self.orders.notified(order["code"], True)
+        small = self.orders.create(201, self.product)
+        self.orders.record_transfer(small["code"], ("fixture-underpaid", 1_000, small["created"]))
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), admin_web.Handler) as server:
+            server.database = self.path
+            origin = f"http://127.0.0.1:{server.server_port}"
+            worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+            worker.start()
+            try:
+                with patch.multiple(admin_web, PORT=server.server_port, ORIGIN=origin):
+                    def request(path, data=None, valid=True):
+                        with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=3)) as client:
+                            body = None if data is None else urlencode(data | {"csrf": admin_web.FORM_TOKEN if valid else ""})
+                            method = "GET" if body is None else "POST"
+                            client.request(method, path, body, {"Origin": origin, "Content-Type": "application/x-www-form-urlencoded"})
+                            response = client.getresponse()
+                            return response.status, response.read().decode()
+
+                    path = "/withdrawals/" + row["code"]
+                    self.assertIn("@nguyen_an", request("/wallet?q=%40nguyen_an")[1])
+                    self.assertIn("@nguyen_an", request("/orders?buyer=200")[1])
+                    self.assertNotIn("demo&lt;account&gt;", request("/orders")[1])
+                    self.assertIn("demo&lt;account&gt;", request("/orders/" + order["code"])[1])
+                    self.assertIn("1.000 ₫", request("/orders/" + small["code"])[1])
+                    self.assertNotIn("00123456789", request("/withdrawals")[1])
+                    self.assertIn("00123456789", request(path)[1])
+                    self.assertEqual(request(path, {"action": "processing"}, valid=False)[0], 403)
+                    self.assertEqual(request(path, {"action": "paid", "reference": "DEBIT42"})[0], 409)
+                    self.assertEqual(request(path, {"action": "processing"})[0], 303)
+                    self.assertEqual(request(path, {"action": "rejected"})[0], 409)
+                    self.assertEqual(request(path, {"action": "paid", "reference": "DEBIT42"})[0], 303)
+                    self.assertEqual(request(path, {"action": "paid", "reference": "DEBIT42"})[0], 409)
+                    self.assertEqual(self.orders.balance(200), 80_000)
+                    _, second = self.orders.request_withdrawal(200, 94, 10_000, "VietinBank", "00123456789", "NGUYEN AN")
+                    second_path = "/withdrawals/" + second["code"]
+                    self.assertEqual(request(second_path, {"action": "processing"})[0], 303)
+                    self.assertEqual(request(second_path, {"action": "paid", "reference": "debit42"})[0], 400)
+                    self.assertEqual(request(second_path, {"action": "rejected", "not_sent": "1"})[0], 303)
+                    self.assertEqual(request(second_path, {"action": "rejected", "not_sent": "1"})[0], 409)
+                    self.assertEqual(self.orders.balance(200), 80_000)
+            finally:
+                server.shutdown()
+                worker.join()
+        self.bot.process_bank_work()
+        self.bot.process_bank_work()
+        self.assertTrue(any("Đã chuyển tiền" in call["text"] for call in self.api.sent("sendMessage")))
+        self.assertTrue(any("Đã hoàn vào ví" in call["text"] for call in self.api.sent("sendMessage")))

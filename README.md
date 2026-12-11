@@ -10,6 +10,10 @@ py -3 -X utf8 -B admin_web.py
 
 Mở [web quản trị trên máy chạy bot](http://127.0.0.1:4194/). Web lắng nghe trên địa chỉ loopback và được thiết kế để quản trị trực tiếp trên máy đó.
 
+**Đơn hàng** cho phép tìm theo mã đơn, tên sản phẩm hoặc khách. Mở mã đơn để xem số lượng, trạng thái, tổng đơn, tiền thực nhận và thông tin bàn giao. **Nạp ví** hiển thị khách nạp, phương thức, tiền đã nhận và tiền đã cộng ví.
+
+Khách gửi yêu cầu tại **Ví → Rút tiền** hoặc qua lệnh `/rut`. Bot giữ số tiền yêu cầu từ số dư khả dụng. Trong **Rút ví**, quản trị viên nhận xử lý, chuyển khoản ngân hàng thủ công và ghi mã giao dịch. Khi từ chối một yêu cầu chưa được chuyển tiền, hệ thống trả số tiền đã giữ về ví. Bot báo kết quả cho khách qua Telegram.
+
 Trong menu Telegram, chọn **🌐 Ngôn ngữ** hoặc gửi `/lang` để chuyển giữa **Tiếng Việt** và **English**. Bot lưu lựa chọn cho từng tài khoản và dùng ngôn ngữ đó trong danh mục, ví, thanh toán và thông báo đơn hàng. Tên và mô tả sản phẩm hiển thị theo nội dung từ nhà cung cấp.
 
 ## Chạy trên Windows
@@ -95,6 +99,17 @@ Bot nhận thanh toán trực tiếp bằng QR theo mã đơn. Ba biến `SEPAY_
 Chạy trang quản trị trên laptop bằng `py -3 -X utf8 -B admin_web.py`, rồi mở `http://127.0.0.1:4194/`. Giá bán của các gói tài khoản, nâng cấp và suất đăng ký lấy từ API Canboso. Khách nhập email nhận lời mời hoặc mã tài khoản nếu gói yêu cầu. Đơn đã gửi sang Canboso và chờ nhà cung cấp hoàn tất có trạng thái **Canboso đang xử lý**. Để trống giới hạn để dùng tồn kho Canboso hoặc nhập 0 để ẩn gói. Đơn lệch số tiền, đến muộn hoặc chưa xác định kết quả giao hàng hiển thị **Cần đối soát**. Mục **Tiền vào SePay** hiển thị các giao dịch đã nhận gần nhất.
 
 [Quy định thanh toán hàng số của Telegram](https://core.telegram.org/bots/payments-stars)
+
+## Nạp ví qua Binance
+
+Điền `BINANCE_API_KEY` và `BINANCE_API_SECRET` của tài khoản nhận USDT vào `.env` trên máy chạy bot. Khóa cần quyền đọc lịch sử giao dịch. Đặt `BINANCE_USDT_VND_RATE` bằng số VND mà shop cộng cho 1 USDT. Tỷ giá, số USDT chính xác và số VND được cộng được khóa khi bot tạo yêu cầu nạp.
+
+- **Nạp với Binance** lấy Binance User ID (UID) từ tài khoản gắn với khóa trên. Bot đối soát giao dịch nhận USDT qua Binance Pay.
+- **Nạp USDT (BEP20)** bật bằng `BINANCE_BEP20_ENABLED=1`. Bot lấy địa chỉ nhận USDT trên BNB Smart Chain từ cùng tài khoản Binance và đối soát theo lịch sử nạp đã xác nhận.
+
+Khởi động lại bot sau khi điền cấu hình. Khách nhập lượng USDT trong menu **Ví**. Bot đưa ra số USDT riêng để đối soát và hiển thị số VND sẽ cộng vào ví hiện tại. Xem phương thức, số USDT thực nhận và trạng thái trong mục **Nạp ví** tại trang quản trị. Thanh toán đến sau hạn cần đối soát.
+
+[Lịch sử Binance Pay](https://developers.binance.com/en/docs/catalog/investment-and-services-pay/api/rest-api/~) · [Lịch sử và địa chỉ nạp Binance](https://developers.binance.com/en/docs/catalog/core-trading-wallet/api/rest-api/capital)
 
 ## Ví Telegram
 
