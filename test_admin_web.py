@@ -6,7 +6,7 @@ import re
 from tempfile import TemporaryDirectory
 from threading import Thread
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 
 import admin_web
@@ -16,6 +16,8 @@ from sepay import Sepay
 from sepay_orders import BankOrders
 from shop_store import ShopStore
 from supplier import Fulfillment, SupplierCatalog, SupplierProduct
+from tenant_bots import TenantBots
+from tenant_worker import Supervisor
 
 
 class AdminWebTests(TestCase):
@@ -43,10 +45,12 @@ class AdminWebTests(TestCase):
                 admin_hash = password_hash("fixture-password")
                 env.write_text(f"ADMIN_WEB_USERNAME=fixture\nADMIN_WEB_PASSWORD_HASH={admin_hash}\n", encoding="utf-8")
                 add_user(env, "fixture-customer", password_hash("fixture-customer-password"))
+                add_user(env, "fixture-other", password_hash("fixture-other-password"))
                 stored = env.read_text(encoding="utf-8")
                 self.assertNotIn("fixture-customer-password", stored)
                 self.assertEqual(parse_dotenv(stored)["ADMIN_WEB_PASSWORD_HASH"], admin_hash)
                 server.auth = AdminAuth.from_config(parse_dotenv(stored))
+                server.tenants = TenantBots(Path(directory) / "tenants", primary_bot_id="123456")
                 server.bot_username = "ExampleShopBot"
                 server.sepay = Sepay("", "")
                 origin = f"http://127.0.0.1:{server.server_port}"
@@ -56,12 +60,10 @@ class AdminWebTests(TestCase):
                     with patch.multiple(admin_web, PORT=server.server_port, ORIGIN=origin):
                         cookie = ""
 
-                        def request(path, data=None, valid=True, *, customer=False):
+                        def request(path, data=None, valid=True):
                             nonlocal cookie
                             with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=3)) as client:
                                 token = admin_web.LOGIN_TOKEN if path == "/login" else admin_web.FORM_TOKEN
-                                if customer and path == "/logout":
-                                    token = admin_web.USER_LOGOUT_TOKEN
                                 form = None if data is None else data | {"csrf": token if valid else ""}
                                 body = None if form is None else urlencode(form)
                                 client.request("GET" if body is None else "POST", path, body, {
@@ -82,12 +84,40 @@ class AdminWebTests(TestCase):
                         customer_login = {"username": "fixture-customer", "password": "fixture-customer-password",
                                           "next": "/bot-config"}
                         self.assertEqual(request("/login", customer_login)[0], 303)
-                        self.assertIn("https://t.me/ExampleShopBot", request("/account")[1])
-                        self.assertEqual(request("/orders?export=csv")[0], 403)
-                        self.assertEqual(request("/bot-config")[0], 403)
+                        self.assertIn("Kết nối và chạy bot", request("/bot-config")[1])
+                        self.assertNotIn("https://t.me/ExampleShopBot", request("/bot-config")[1])
+                        self.assertEqual(request("/orders?export=csv")[0], 303)
                         self.assertEqual(request("/visitors/200", {"action": "credit"})[0], 403)
-                        self.assertEqual(request("/logout", {})[0], 403)
-                        self.assertEqual(request("/logout", {}, customer=True)[0], 303)
+                        self.assertEqual(request("/bot-connect", {"token": "123456:fixture"})[0], 400)
+                        with patch("tenant_bots.telegram_identity", return_value=("654321", "OwnerShopBot", False)):
+                            self.assertEqual(request("/bot-connect", {"token": "654321:first_fixture"})[0], 303)
+                        self.assertIn("https://t.me/OwnerShopBot", request("/bot-config")[1])
+                        self.assertNotIn("first_fixture", request("/bot-config")[1])
+                        self.assertEqual(request("/visitors/200")[0], 404)
+                        self.assertNotIn(order["code"], request("/orders?export=csv")[1])
+                        self.assertEqual(request("/bot-config?tab=sepay", {"SEPAY_API_TOKEN": "owner_private"})[0], 303)
+                        self.assertEqual(request("/bot-config?tab=binance", {"BINANCE_API_KEY": "owner_binance"})[0], 303)
+                        owner = server.tenants.find("fixture-customer")
+                        with closing(ShopStore(owner.database)) as personal:
+                            personal.remember_customer({"id": 200, "first_name": "Owner customer", "username": "owner_customer"})
+                        self.assertIn("@owner_customer", request("/visitors")[1])
+                        self.assertNotIn("@nguyen_an", request("/visitors")[1])
+                        self.assertNotIn("owner_private", request("/bot-config?tab=sepay")[1])
+                        self.assertEqual(request("/bot-runtime", {"action": "stop"})[0], 303)
+                        self.assertFalse(server.tenants.find("fixture-customer").enabled)
+                        self.assertEqual(request("/bot-runtime", {"action": "start"})[0], 303)
+                        self.assertTrue(server.tenants.find("fixture-customer").enabled)
+                        self.assertEqual(request("/logout", {})[0], 303)
+                        self.assertEqual(request("/login", {"username": "fixture-other", "password": "fixture-other-password"})[0], 303)
+                        with patch("tenant_bots.telegram_identity", return_value=("654321", "OwnerShopBot", False)):
+                            self.assertEqual(request("/bot-connect", {"token": "654321:first_fixture"})[0], 400)
+                        with patch("tenant_bots.telegram_identity", return_value=("654322", "OtherShopBot", False)):
+                            self.assertEqual(request("/bot-connect", {"token": "654322:other_fixture"})[0], 303)
+                        self.assertIn("https://t.me/OtherShopBot", request("/bot-config")[1])
+                        self.assertNotIn("OwnerShopBot", request("/bot-config")[1])
+                        self.assertEqual(request("/visitors/200")[0], 404)
+                        self.assertIn("Chưa kết nối SePay.", request("/sepay")[1])
+                        self.assertEqual(request("/logout", {})[0], 303)
                         self.assertEqual(request("/login", {"username": "fixture", "password": "wrong"})[0], 401)
                         credentials = {"username": "fixture", "password": "fixture-password"}
                         self.assertEqual(request("/login", credentials, valid=False)[0], 403)
@@ -230,3 +260,28 @@ class AdminWebTests(TestCase):
                 finally:
                     server.shutdown()
                     worker.join()
+
+    def test_worker_starts_and_stops_only_the_requested_bot(self):
+        with TemporaryDirectory() as directory:
+            registry = TenantBots(Path(directory))
+            with patch("tenant_bots.telegram_identity", return_value=("654321", "OwnerShopBot", False)):
+                registry.attach("owner", "654321:fixture")
+            supervisor = Supervisor(registry, Path(directory))
+            bot = Mock()
+            bot.poll.return_value = None
+            with patch("tenant_worker.subprocess.Popen", return_value=bot) as start, patch.dict("os.environ", {"BOT_TOKEN": "primary"}):
+                supervisor.reconcile()
+                env = start.call_args.kwargs["env"]
+                self.assertEqual(env["GOKU_BOT_ROOT"], str(registry.find("owner").directory))
+                self.assertNotIn("BOT_TOKEN", env)
+                registry.find("owner").ready_file.touch()
+                supervisor.reconcile()
+                self.assertEqual(registry.find("owner").status, "running")
+                registry.set_enabled("owner", False)
+                with patch.object(supervisor, "stop_process") as stop:
+                    supervisor.reconcile()
+                    stop.assert_called_once_with(bot)
+                bot.poll.return_value = 0
+                supervisor.reconcile()
+                self.assertEqual(registry.find("owner").status, "stopped")
+                start.assert_called_once()

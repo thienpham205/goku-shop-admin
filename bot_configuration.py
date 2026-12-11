@@ -36,6 +36,10 @@ CONFIG_TABS = {
         ("BINANCE_USDT_VND_RATE", "Số VND cộng vào ví cho 1 USDT", "text", 9),
         ("BINANCE_BEP20_ENABLED", "Bật nạp USDT qua BEP20", "checkbox", 1),
     )),
+    "canboso": ("Danh mục Canboso", (
+        ("CANBOSO_API_KEY", "Khóa API Canboso", "password", 384),
+        ("CANBOSO_SYNC_SECONDS", "Khoảng đồng bộ tự động (giây, 0 để đồng bộ thủ công)", "text", 9),
+    )),
 }
 BOT_DATABASE = re.compile(r"shop-(?:test-)?([1-9][0-9]*)\.sqlite3")
 BOT_TOKEN = re.compile(r"([1-9][0-9]*):[A-Za-z0-9_-]+")
@@ -51,11 +55,39 @@ FIELD_PATTERNS = {
     "SEPAY_QR_PREFIX": r"[A-Za-z0-9_-]+",
     "BINANCE_PAY_ID": r"[0-9]{4,32}",
     "BINANCE_USDT_VND_RATE": r"[1-9][0-9]{0,8}",
+    "CANBOSO_SYNC_SECONDS": r"[0-9]{1,9}",
 }
 
 
 class BotConfigurationError(ValueError):
     pass
+
+
+def telegram_identity(token, *, test=False):
+    match = BOT_TOKEN.fullmatch(token) if len(token) <= 128 else None
+    if not match:
+        raise BotConfigurationError("Nhập token bot hợp lệ từ BotFather.")
+    scope = "test/" if test else ""
+    base = f"https://api.telegram.org/bot{token}/{scope}"
+    opener = build_opener(NoRedirect())
+    try:
+        results = []
+        for method in ("getMe", "getWebhookInfo"):
+            with opener.open(base + method, timeout=5) as response:
+                payload = json.loads(response.read(65_536))
+            if not isinstance(payload, dict) or not payload.get("ok") or not isinstance(payload.get("result"), dict):
+                raise BotConfigurationError("Telegram không xác thực được cấu hình bot.")
+            results.append(payload["result"])
+    except BotConfigurationError:
+        raise
+    except (URLError, OSError, ValueError):
+        raise BotConfigurationError("Telegram không xác thực được token. Kiểm tra token và kết nối mạng.") from None
+    identity, webhook = results
+    username = identity.get("username", "")
+    if (not identity.get("is_bot") or str(identity.get("id")) != match[1]
+            or not isinstance(username, str) or not BOT_USERNAME.fullmatch(username)):
+        raise BotConfigurationError("Telegram không xác nhận được danh tính bot.")
+    return match[1], username, bool(webhook.get("url"))
 
 
 def parse_dotenv(content):
@@ -100,12 +132,12 @@ def update_dotenv(dotenv, changes):
 
 
 class BotConfiguration:
-    def __init__(self, database):
+    def __init__(self, database, *, managed=False):
         self.path = database.parent.parent / ".env"
         self.bot_folder = database.parent.parent
         self.identity = BOT_DATABASE.fullmatch(database.name)
         self.available = bool(database.parent.name == "data" and self.identity and self.path.is_file()
-                              and (self.bot_folder / "app" / "main.py").is_file())
+                              and (managed or (self.bot_folder / "app" / "main.py").is_file()))
 
     def read(self):
         values = parse_dotenv(self.path.read_text(encoding="utf-8-sig"))
@@ -131,26 +163,8 @@ class BotConfiguration:
         match = BOT_TOKEN.fullmatch(token)
         if not match or match[1] != self.identity[1]:
             raise BotConfigurationError("Token phải thuộc bot đang dùng cơ sở dữ liệu này.")
-        scope = "test/" if values.get("TELEGRAM_TEST") == "1" else ""
-        base = f"https://api.telegram.org/bot{token}/{scope}"
-        opener = build_opener(NoRedirect())
-        try:
-            results = []
-            for method in ("getMe", "getWebhookInfo"):
-                with opener.open(base + method, timeout=5) as response:
-                    payload = json.loads(response.read(65_536))
-                if not isinstance(payload, dict) or not payload.get("ok") or not isinstance(payload.get("result"), dict):
-                    raise BotConfigurationError("Telegram không xác thực được cấu hình bot.")
-                results.append(payload["result"])
-        except (URLError, OSError, ValueError) as failure:
-            if isinstance(failure, BotConfigurationError):
-                raise
-            raise BotConfigurationError("Telegram không xác thực được token. Kiểm tra token và kết nối mạng.") from None
-        identity, webhook = results
-        username = identity.get("username", "")
-        if str(identity.get("id")) != match[1] or not isinstance(username, str) or not BOT_USERNAME.fullmatch(username):
-            raise BotConfigurationError("Telegram trả về tài khoản bot khác với cơ sở dữ liệu.")
-        return username, bool(webhook.get("url"))
+        _, username, webhook = telegram_identity(token, test=values.get("TELEGRAM_TEST") == "1")
+        return username, webhook
 
     def save(self, tab, fields):
         if not self.available:
@@ -166,6 +180,8 @@ class BotConfiguration:
             if kind == "password" and not value:
                 continue
             pattern = FIELD_PATTERNS.get(key)
+            if key == "CANBOSO_SYNC_SECONDS" and not value:
+                value = "900"
             if (len(value) > limit or "\x00" in value or (kind != "textarea" and len(value.splitlines()) > 1)
                     or (kind == "checkbox" and value not in {"0", "1"})
                     or (pattern and value and not re.fullmatch(pattern, value))):

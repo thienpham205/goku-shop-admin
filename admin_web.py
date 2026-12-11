@@ -16,19 +16,19 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from admin_auth import AdminAuth, session_cookie, session_from_cookie
 from binance_topups import BINANCE_CHANNELS, usdt_label
-from bot_configuration import BotConfigurationError, BotConfiguration, CONFIG_TABS
+from bot_configuration import BOT_DATABASE, BotConfigurationError, BotConfiguration, CONFIG_TABS
 from catalog_navigation import BRANDS, product_brand, search_text
 from sepay_orders import BankOrders, STATES, TOPUP_STATES, VN_TIME, WITHDRAWAL_CODE, WITHDRAWAL_STATES
 from shop_store import ShopStore
 from supplier import SupplierCatalog, sale_cost
 from sepay import Sepay, SepayError, TOPUP_CODE
+from tenant_bots import TenantBots
 
 PORT = 4194
 ROOT = Path(__file__).resolve().parent
 ORIGIN = f"http://127.0.0.1:{PORT}"
 FORM_TOKEN = token_urlsafe(24)
 LOGIN_TOKEN = token_urlsafe(24)
-USER_LOGOUT_TOKEN = token_urlsafe(24)
 PAGE_SIZE = 40
 ORDER_PAGE_SIZES = (40, 100, 200)
 ORDER_CODE = re.compile(r"TMS[0-9A-F]{12}")
@@ -65,11 +65,12 @@ def login_destination(value):
     return value
 
 
-def admin_shell(content, active, shop_name, bot_username):
+def admin_shell(content, active, shop_name, bot_username, *, onboarding=False):
     title = next((label for path, label, _ in NAVIGATION if path == active), "Quản trị")
     links = "".join(
         f"<a href='{path}'" + (" aria-current='page'" if path == active else "") + f">{icon(symbol)}{label}</a>"
         for path, label, symbol in NAVIGATION
+        if not onboarding or path == "/bot-config"
     )
     bot = ""
     if re.fullmatch(r"[A-Za-z0-9_]{5,32}", bot_username):
@@ -628,12 +629,37 @@ class Handler(BaseHTTPRequestHandler):
     def allowed(self):
         return self.headers.get("Host") == f"127.0.0.1:{PORT}" and self.headers.get("Sec-Fetch-Site") != "cross-site"
 
+    def select_workspace(self, account):
+        self.account = account
+        self.tenant = None if account.is_admin else self.server.tenants.find(account.username)
+
+    @property
+    def database(self):
+        if self.account.is_admin:
+            return self.server.database
+        return self.tenant.database
+
+    def bot_configuration(self):
+        return BotConfiguration(self.database, managed=self.tenant is not None)
+
+    def workspace_name(self):
+        if self.account.is_admin:
+            return getattr(self.server, "shop_name", "GoKu Shop"), getattr(self.server, "bot_username", "")
+        if self.tenant is None:
+            return self.account.username, ""
+        try:
+            name = self.bot_configuration().read().get("SHOP_NAME", "")
+        except (OSError, UnicodeError):
+            name = ""
+        return name or f"@{self.tenant.username}", self.tenant.username
+
     def page(self, content, code=200):
         active = "/" + urlsplit(self.path).path.split("/")[1]
         if active == "/products":
             active = "/"
-        self.send_html(admin_shell(content, active, getattr(self.server, "shop_name", "GoKu Shop"),
-                                   getattr(self.server, "bot_username", "")), code)
+        name, username = self.workspace_name()
+        onboarding = not self.account.is_admin and self.tenant is None
+        self.send_html(admin_shell(content, active, name, username, onboarding=onboarding), code)
 
     def send_html(self, html, code=200):
         body = html.encode("utf-8")
@@ -660,19 +686,29 @@ class Handler(BaseHTTPRequestHandler):
                    "<button>Đăng nhập</button></form></section></main>")
         self.send_html(document("Đăng nhập", content), code)
 
-    def account_page(self, account):
-        bot_username = getattr(self.server, "bot_username", "")
-        bot_link = ""
-        if re.fullmatch(r"[A-Za-z0-9_]{5,32}", bot_username):
-            bot_link = (f"<a class='outline-button' href='https://t.me/{bot_username}' target='_blank' "
-                        "rel='noopener noreferrer'>Mở cửa hàng trên Telegram</a>")
-        name = escape(account.username)
-        content = ("<main class='login-screen'><section class='panel login-panel'><h1>Tài khoản của bạn</h1>"
-                   f"<p class='context'>Đã đăng nhập với tên <strong>{name}</strong>.</p>"
-                   "<form class='adjustment-buttons' method='post' action='/logout'>"
-                   f"<input type='hidden' name='csrf' value='{USER_LOGOUT_TOKEN}'>{bot_link}"
-                   "<button class='secondary'>Đăng xuất</button></form></section></main>")
-        self.send_html(document("Tài khoản", content))
+    def bot_setup_page(self, code=200, error=""):
+        notice = f"<p class='notice notice-error' role='alert'>{escape(error)}</p>" if error else ""
+        form = ("<p class='context'>Tạo bot tại <a href='https://t.me/BotFather' target='_blank' rel='noopener noreferrer'>"
+                "BotFather</a> bằng lệnh <code>/newbot</code>, rồi nhập token để chạy bot GoKu Shop.</p>"
+                "<form class='config-form' method='post' action='/bot-connect'>"
+                f"<input type='hidden' name='csrf' value='{FORM_TOKEN}'>"
+                "<label>Token bot từ BotFather <input type='password' name='token' autocomplete='new-password' maxlength='128' required></label>"
+                "<div><button>Kết nối và chạy bot</button></div></form>")
+        self.page(page_heading("Cấu hình bot riêng") + notice + management_panel("Kết nối bot Telegram", form), code)
+
+    def runtime_panel(self):
+        tenant = self.tenant
+        if tenant is None:
+            return ""
+        status = {"starting": "Đang khởi động", "running": "Đang nhận cập nhật Telegram", "stopping": "Đang dừng",
+                  "stopped": "Đã dừng", "error": "Bot gặp lỗi khi chạy. Hệ thống sẽ thử lại."}.get(tenant.status, "Đang khởi động")
+        action, label = ("stop", "Dừng bot") if tenant.enabled else ("start", "Chạy bot")
+        return ("<section class='panel customer-scope'>"
+                f"<p><strong>@{escape(tenant.username)}</strong> · {status}</p>"
+                "<form class='related-tabs' method='post' action='/bot-runtime'>"
+                f"<input type='hidden' name='csrf' value='{FORM_TOKEN}'>"
+                f"<button name='action' value='{action}'>{label}</button>"
+                "<a class='outline-button' href='/bot-config'>Làm mới trạng thái</a></form></section>")
 
     def bot_config_page(self, config, tab, *, saved=False, verify=False, error="", code=200):
         controls = "".join(
@@ -735,7 +771,7 @@ class Handler(BaseHTTPRequestHandler):
                   "<p class='notice' role='status'>Đã lưu cấu hình. Bot đang chạy sẽ đọc cấu hình mới ở chu kỳ tiếp theo.</p>" if saved else "")
         links = ""
         if tab == "telegram":
-            username = check[0] if check else getattr(self.server, "bot_username", "")
+            username = check[0] if check else self.workspace_name()[1]
             if re.fullmatch(r"[A-Za-z0-9_]{5,32}", username):
                 url = f"https://t.me/{username}"
                 links = (f"<div class='panel config-share'><h2>Liên kết cho khách</h2><p>Gửi liên kết này để khách mở bot và bấm Start.</p>"
@@ -747,13 +783,14 @@ class Handler(BaseHTTPRequestHandler):
             "telegram": "Token từ BotFather là trường duy nhất cần thiết để kết nối bot với Telegram.",
             "sepay": "Nhập mã ngân hàng và số tài khoản dùng để tạo QR. UUID và token dùng để đối soát giao dịch SePay.",
             "binance": "Dùng khóa có quyền đọc. Khi bật BEP20, bot lấy địa chỉ nhận từ chính tài khoản Binance đã kết nối.",
+            "canboso": "Mỗi cửa hàng đồng bộ danh mục với khóa Canboso của chính tài khoản đó.",
         }
         verify_link = "<a class='outline-button' href='/bot-config?verify=1'>Kiểm tra Telegram</a>" if tab == "telegram" else ""
         form = (f"<p class='context'>{notes[tab]}</p><form method='post' action='/bot-config?tab={tab}' class='config-form'>"
                 f"<input type='hidden' name='csrf' value='{FORM_TOKEN}'>" + "".join(inputs)
                 + f"<div class='adjustment-buttons'><button>Lưu cấu hình</button>{verify_link}"
                 f"<a class='outline-button' href='/bot-config?tab={tab}'>Tải lại</a></div></form>")
-        self.page(heading + notice + links + management_panel(label, form), code)
+        self.page(heading + notice + self.runtime_panel() + links + management_panel(label, form), code)
 
     def do_GET(self):
         if not self.allowed():
@@ -765,37 +802,36 @@ class Handler(BaseHTTPRequestHandler):
         if target.path == "/login":
             destination = login_destination(query.get("next", ["/"])[0])
             if account:
-                self.redirect(destination if account.is_admin else "/account")
+                self.redirect(destination if account.is_admin else "/bot-config")
             else:
                 self.login_page(destination)
             return
         if not account:
             self.redirect("/login?" + urlencode({"next": login_destination(self.path)}))
             return
-        if not account.is_admin:
-            if target.path == "/account":
-                self.account_page(account)
-            elif target.path == "/":
-                self.redirect("/account")
-            else:
-                self.send_error(403)
-            return
+        self.select_workspace(account)
         if target.path == "/account":
-            self.redirect("/")
+            self.redirect("/" if account.is_admin else "/bot-config")
+            return
+        if not account.is_admin and self.tenant is None:
+            if target.path == "/bot-config":
+                self.bot_setup_page()
+            else:
+                self.redirect("/bot-config")
             return
         if target.path == "/bot-config":
             tab = query.get("tab", ["telegram"])[0]
             if tab not in CONFIG_TABS:
                 self.send_error(404)
                 return
-            self.bot_config_page(BotConfiguration(self.server.database), tab, saved=query.get("saved") == ["1"],
+            self.bot_config_page(self.bot_configuration(), tab, saved=query.get("saved") == ["1"],
                                  verify=tab == "telegram" and query.get("verify") == ["1"])
             return
         if target.path == "/sepay":
-            config = BotConfiguration(self.server.database)
-            self.page(sepay_page(config.sepay() or self.server.sepay))
+            fallback = self.server.sepay if self.account.is_admin else Sepay("", "")
+            self.page(sepay_page(self.bot_configuration().sepay() or fallback))
             return
-        with closing(ShopStore(self.server.database)) as store:
+        with closing(ShopStore(self.database)) as store:
             orders = BankOrders(store)
             if target.path == "/visitors":
                 self.page(visitors_page(orders, query))
@@ -844,7 +880,7 @@ class Handler(BaseHTTPRequestHandler):
                         return
                 self.page("<h1>Không tìm thấy giao dịch</h1>", 404)
                 return
-            updated, products = read_catalog(self.server.database)
+            updated, products = read_catalog(self.database)
             snapshot = date_label(updated) if updated else "Chưa có dữ liệu"
             term = query.get("q", [""])[0][:100].strip()
             brand = query.get("brand", [""])[0][:80]
@@ -868,10 +904,15 @@ class Handler(BaseHTTPRequestHandler):
         login = target.path == "/login"
         current = session_from_cookie(self.headers.get("Cookie", ""))
         account = None if login else self.server.auth.active(current)
-        if not login and (not account or (not account.is_admin and target.path != "/logout")):
+        if not login and not account:
             self.send_error(403)
             return
-        csrf = LOGIN_TOKEN if login else FORM_TOKEN if account.is_admin else USER_LOGOUT_TOKEN
+        if account:
+            self.select_workspace(account)
+            if not account.is_admin and self.tenant is None and target.path not in {"/bot-connect", "/logout"}:
+                self.send_error(403)
+                return
+        csrf = LOGIN_TOKEN if login else FORM_TOKEN
         config_request = target.path == "/bot-config"
         try:
             length = int(self.headers.get("Content-Length", 0))
@@ -899,7 +940,7 @@ class Handler(BaseHTTPRequestHandler):
             if token:
                 account = self.server.auth.active(token)
                 self.server.auth.logout(current)
-                self.redirect(destination if account.is_admin else "/account", cookie=session_cookie(token))
+                self.redirect(destination if account.is_admin else "/bot-config", cookie=session_cookie(token))
             else:
                 error = "Thử đăng nhập lại sau 30 giây." if status == 429 else "Tên đăng nhập hoặc mật khẩu chưa đúng."
                 self.login_page(destination, status, error)
@@ -908,12 +949,33 @@ class Handler(BaseHTTPRequestHandler):
             self.server.auth.logout(current)
             self.redirect("/login", cookie=session_cookie(""))
             return
+        if target.path == "/bot-connect" and not self.account.is_admin and self.tenant is None:
+            tokens = fields.get("token", [])
+            try:
+                if len(tokens) != 1:
+                    raise BotConfigurationError("Nhập một token từ BotFather.")
+                self.server.tenants.attach(self.account.username, tokens[0])
+            except BotConfigurationError as error:
+                self.bot_setup_page(400, str(error))
+            except OSError:
+                self.bot_setup_page(500, "Không tạo được thư mục bot. Hãy thử lại.")
+            else:
+                self.redirect("/bot-config")
+            return
+        if target.path == "/bot-runtime" and self.tenant:
+            action = fields.get("action")
+            if action not in (["start"], ["stop"]):
+                self.send_error(400)
+                return
+            self.server.tenants.set_enabled(self.account.username, action == ["start"])
+            self.redirect("/bot-config")
+            return
         if config_request:
             tab = parse_qs(target.query).get("tab", ["telegram"])[0]
             if tab not in CONFIG_TABS:
                 self.send_error(404)
                 return
-            config = BotConfiguration(self.server.database)
+            config = self.bot_configuration()
             try:
                 config.save(tab, fields)
             except (OSError, UnicodeError, BotConfigurationError) as failure:
@@ -965,7 +1027,7 @@ class Handler(BaseHTTPRequestHandler):
                       f"<p><a href='{escape(return_path)}'>Quay lại nhập thao tác và số tiền hợp lệ</a></p>", 400)
             return
         if currency in {"usdt", "cny"}:
-            with closing(ShopStore(self.server.database)) as store:
+            with closing(ShopStore(self.database)) as store:
                 customer = store.db.execute("SELECT display_name FROM bot_customers WHERE user_id=?", (buyer,)).fetchone()
             if customer is None:
                 self.page("<h1>Không tìm thấy người dùng</h1>", 404)
@@ -984,7 +1046,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         kind, delta = ("topup", int(amount)) if action == "credit" else ("withdrawal", -int(amount))
         error = ""
-        with closing(ShopStore(self.server.database)) as store:
+        with closing(ShopStore(self.database)) as store:
             orders = BankOrders(store)
             with store.transaction():
                 customer = orders.db.execute("SELECT 1 FROM bot_customers WHERE user_id=?", (buyer,)).fetchone()
@@ -1022,7 +1084,7 @@ class Handler(BaseHTTPRequestHandler):
         reference = fields.get("reference", [""])[0].strip()
         location = f"/withdrawals/{code}"
         try:
-            with closing(ShopStore(self.server.database)) as store:
+            with closing(ShopStore(self.database)) as store:
                 orders = BankOrders(store)
                 # A stale pending-page rejection must not release an in-progress payout.
                 changed = orders.resolve_withdrawal(code, action, reference,
@@ -1045,12 +1107,12 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, KeyError):
             self.page("<h1>Số lượng chưa hợp lệ</h1><p><a href='/'>Về danh mục</a></p>", 400)
             return
-        _, products = read_catalog(self.server.database)
+        _, products = read_catalog(self.database)
         product = next((p for p in products if p.product_id == product_id), None)
         if product is None:
             self.page("<h1>Không tìm thấy sản phẩm</h1><p><a href='/'>Về danh mục</a></p>", 409)
             return
-        with closing(ShopStore(self.server.database)) as store:
+        with closing(ShopStore(self.database)) as store:
             BankOrders(store).save_offer(product_id, sale_cost(product) or 0, cap)
         query = parse_qs(fields.get("return", [""])[0])
         location = "/?" + urlencode({"saved":"1", "q":query.get("q",[""])[0], "brand":query.get("brand",[""])[0]})
@@ -1079,9 +1141,13 @@ def main():
         auth = AdminAuth.from_config(values)
     except ValueError as error:
         raise SystemExit(str(error)) from None
+    tenant_root = (ROOT / Path(values.get("TENANT_ROOT") or "data/tenants").expanduser()).resolve()
+    primary = BOT_DATABASE.fullmatch(database.name)
+    tenants = TenantBots(tenant_root, primary_bot_id=primary[1] if primary else "")
     with ThreadingHTTPServer(("127.0.0.1", PORT), Handler) as server:
         server.database = database
         server.auth = auth
+        server.tenants = tenants
         server.shop_name = values.get("SHOP_NAME", "").strip() or "GoKu Shop"
         server.bot_username = values.get("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@")
         server.sepay = Sepay(values.get("SEPAY_API_TOKEN", "").strip(),

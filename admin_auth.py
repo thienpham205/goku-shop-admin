@@ -167,6 +167,6 @@ if __name__ == "__main__":
             add_user(Path(__file__).with_name(".env"), sys.argv[2], password_hash(password))
         except (OSError, ValueError) as error:
             raise SystemExit(str(error)) from None
-        print("Đã cấp tài khoản người dùng. Khởi động lại web để áp dụng.")
+        print("Đã cấp tài khoản chủ cửa hàng. Khởi động lại web để áp dụng.")
     else:
         raise SystemExit("Cách dùng: python -m admin_auth [add-user TÊN]")

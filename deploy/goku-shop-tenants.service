@@ -1,0 +1,20 @@
+[Unit]
+Description=GoKu Shop tenant bot supervisor
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=goku-shop
+Group=goku-shop
+WorkingDirectory=/opt/goku-shop/admin
+Environment=TENANT_ROOT=/var/lib/goku-shop/tenants
+Environment=BOT_SOURCE=/opt/goku-shop/bot
+ExecStart=/opt/goku-shop/admin/.venv/bin/python -X utf8 -B -m tenant_worker
+Restart=on-failure
+RestartSec=5s
+KillMode=mixed
+TimeoutStopSec=45s
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -21,7 +21,9 @@ Copy-Item .env.example .env
 
 Chạy `admin_auth` một lần để cấp tài khoản quản trị. Mở [web admin](http://127.0.0.1:4194/) trên máy chạy bot và dùng thông tin trong `.env.admin-login`. Cất mật khẩu vào trình quản lý mật khẩu rồi có thể xóa tệp này. Web dùng tài khoản cấp tại máy và không có trang đăng ký.
 
-Để cấp tài khoản người dùng thường, chạy `python -m admin_auth add-user TÊN` bằng Python của dự án rồi khởi động lại web. Tài khoản này mở trang riêng với liên kết cửa hàng Telegram.
+Để cấp tài khoản chủ cửa hàng, chạy `python -m admin_auth add-user TÊN` bằng Python của dự án rồi khởi động lại web. Mỗi tài khoản kết nối một bot riêng bằng token BotFather. Người dùng cấu hình Telegram, SePay/QR, Binance và Canboso, xem dữ liệu của bot mình và điều khiển chạy hoặc dừng trong tab **Cấu hình bot**. `TENANT_ROOT` lưu cấu hình và SQLite riêng của các bot.
+
+Chạy `tenant_worker` để vận hành các bot riêng. Dùng cùng đường dẫn `TENANT_ROOT` như web và đặt `BOT_SOURCE` thành thư mục chứa `app/main.py` của repo bot. Trên VPS, có thể đặt hai biến trong dịch vụ [goku-shop-tenants.service](deploy/goku-shop-tenants.service).
 
 - **Sản phẩm** xem giá và tồn Canboso, lọc theo thương hiệu và đặt giới hạn bán.
 - **Đơn hàng** xem khách mua, sản phẩm, số lượng, trạng thái và tiền thực nhận. Mở mã đơn để xem thông tin bàn giao.
