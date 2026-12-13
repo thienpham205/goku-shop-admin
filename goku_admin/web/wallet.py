@@ -6,7 +6,7 @@ import re
 from secrets import token_hex
 from urllib.parse import urlencode
 
-from catalog_navigation import search_text
+from app.bot.navigation import search_text
 
 from .layout import (CUSTOMER_ID, FORM_TOKEN, PAGE_SIZE, VISITORS_TITLE, customer_activity_links, customer_html,
                      date_label, details_html, icon, management_panel, metric, metric_strip, page_heading,

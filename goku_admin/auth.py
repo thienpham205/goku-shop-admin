@@ -77,8 +77,8 @@ class AdminAuth:
         if username in users:
             raise ValueError("Tài khoản người dùng trùng tên tài khoản quản trị.")
         self.accounts = {name: WebAccount.from_hash(name, value) for name, value in users.items()}
-        if not public:
-            self.accounts[username] = self.admin
+        self.accounts[username] = self.admin
+        # Public sites throttle failed logins per account so one attacker cannot lock everyone out.
         self.public = public
         self.sessions = {}
         self.lock = Lock()

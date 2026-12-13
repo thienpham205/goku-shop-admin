@@ -8,8 +8,8 @@ from threading import Lock
 from urllib.error import URLError
 from urllib.request import build_opener
 
-from sepay import BANK_ID, Sepay
-from supplier import NoRedirect
+from app.services.payments.sepay import BANK_ID, Sepay
+from app.services.supplier import NoRedirect
 
 
 CONFIG_TABS = {

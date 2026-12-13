@@ -3,7 +3,7 @@
 from datetime import datetime
 from html import escape
 
-from sepay import SepayError, TOPUP_CODE
+from app.services.payments.sepay import SepayError, TOPUP_CODE
 
 from .layout import management_panel, metric, metric_strip, page_heading, table_html, vnd
 

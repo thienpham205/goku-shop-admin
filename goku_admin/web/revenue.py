@@ -4,7 +4,7 @@ from datetime import datetime
 from html import escape
 import re
 
-from sepay_orders import VN_TIME
+from app.services.payments.sepay_orders import VN_TIME
 
 from .layout import management_panel, metric, metric_strip, page_heading, table_html, vnd
 

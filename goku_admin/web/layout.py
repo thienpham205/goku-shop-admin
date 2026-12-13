@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from secrets import token_urlsafe
 
-from sepay_orders import STATES, VN_TIME
+from app.services.payments.sepay_orders import STATES, VN_TIME
 
 FORM_TOKEN = token_urlsafe(24)
 
@@ -34,7 +34,6 @@ NAVIGATION = (
     ("/", "Sản phẩm", "grid"),
     ("/orders", "Đơn hàng", "receipt"),
     ("/wallet", "Nạp ví", "deposit"),
-    ("/withdrawals", "Rút ví", "withdraw"),
     ("/visitors", VISITORS_TITLE, "person"),
     ("/revenue", "Doanh thu", "chart"),
     ("/sepay", "Tiền vào SePay", "bank"),
@@ -127,7 +126,7 @@ def customer_html(row, destination, *, profile=False):
 
 
 def customer_activity_links(buyer, *, profile=False, active=None):
-    views = [("orders", "Đơn hàng"), ("wallet", "Nạp ví"), ("withdrawals", "Rút ví")]
+    views = [("orders", "Đơn hàng"), ("wallet", "Nạp ví")]
     links = [f"<a class='outline-button' href='/{section}?buyer={buyer}'>{label}</a>"
              for section, label in views if section != active]
     if profile:

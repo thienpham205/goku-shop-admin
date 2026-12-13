@@ -1,4 +1,4 @@
-"""Trang đơn hàng, nạp ví và rút ví."""
+"""Trang đơn hàng và nạp ví."""
 
 import csv
 from html import escape
@@ -6,11 +6,11 @@ from io import StringIO
 import re
 from urllib.parse import urlencode
 
-from binance_topups import BINANCE_CHANNELS, usdt_label
-from catalog_navigation import search_text
-from sepay_orders import STATES, TOPUP_STATES, WITHDRAWAL_STATES
+from app.services.payments.binance import BINANCE_CHANNELS, usdt_label
+from app.bot.navigation import search_text
+from app.services.payments.sepay_orders import STATES, TOPUP_STATES
 
-from .layout import (CUSTOMER_ID, FORM_TOKEN, PAGE_SIZE, customer_activity_links, customer_html, date_label,
+from .layout import (CUSTOMER_ID, PAGE_SIZE, customer_activity_links, customer_html, date_label,
                      details_html, icon, management_panel, metric, metric_strip, optional_vnd, page_heading,
                      state_label, table_html, vnd)
 
@@ -29,20 +29,24 @@ ORDER_EXTRA = """, debit.delta AS wallet_debit"""
 ORDER_JOIN = """LEFT JOIN wallet_ledger AS debit ON debit.kind='purchase' AND debit.reference=t.code"""
 
 
+# The ledger is what the customer's balance really got, which can differ from the quoted amount.
+WALLET_EXTRA = """, credit.delta AS wallet_credit"""
+
+
+WALLET_JOIN = """LEFT JOIN wallet_ledger AS credit ON credit.kind='topup' AND credit.reference=t.code"""
+
+
 SECTIONS = {
     "orders": ("bank_orders", "Đơn hàng Telegram", STATES,
                ("Mã đơn", "Sản phẩm", "SL", "Tổng đơn", "Khách hàng", "Trạng thái", "Thanh toán", "Bàn giao")),
     "wallet": ("wallet_topups", "Nạp ví Telegram", TOPUP_STATES,
                ("Mã nạp", "Khách hàng", "Kênh nạp", "Yêu cầu", "Thực nhận", "Cộng vào ví", "Trạng thái")),
-    "withdrawals": ("wallet_withdrawals", "Yêu cầu rút ví", WITHDRAWAL_STATES,
-                    ("Mã rút", "Khách hàng", "Số tiền", "Ngân hàng", "Trạng thái")),
 }
 
 
 TRANSACTION_SUMMARIES = {
     "orders": ("Danh sách đơn hàng", "Đã giao", "fulfilled", "Cần đối soát", "review", "receipt"),
     "wallet": ("Yêu cầu nạp ví", "Đã cộng vào ví", "credited", "Chờ chuyển tiền", "pending", "deposit"),
-    "withdrawals": ("Danh sách yêu cầu rút", "Đã chuyển", "paid", "Chờ xử lý", "pending", "withdraw"),
 }
 
 
@@ -61,18 +65,14 @@ def transaction_cells(row, section, states):
         details = f"<div class='order-delivery'><small>{delivery}</small><a class='outline-button' href='/orders/{code}'>Xem chi tiết</a></div>"
         return (identifier, escape(row["title"]), row["quantity"], f"<span class='number'>{vnd(row['amount'])}</span>",
                 customer_html(row, "wallet", profile=True), state, payment, details)
-    if section == "wallet":
-        is_crypto = row["channel"] in BINANCE_CHANNELS
-        method = BINANCE_CHANNELS.get(row["channel"], "SePay")
-        quote = usdt_label(row["crypto_units"]) if is_crypto else vnd(row["amount"])
-        received = row["received_amount"]
-        actual = usdt_label(received) if is_crypto and received is not None else optional_vnd(received)
-        credited = optional_vnd(row["amount"] if row["state"] == "credited" else None)
-        return (identifier, customer_html(row, "orders", profile=True), f"<span class='tag'>{method}</span>",
-                quote, actual, f"<span class='number'>{credited}</span>", state)
-    account = f"•••• {escape(row['account'][-4:])}"
-    return (identifier, customer_html(row, "orders", profile=True), f"<span class='number'>{vnd(row['amount'])}</span>",
-            f"{escape(row['bank'])}<small>{account}</small>", state)
+    is_crypto = row["channel"] in BINANCE_CHANNELS
+    method = BINANCE_CHANNELS.get(row["channel"], "SePay")
+    quote = usdt_label(row["crypto_units"]) if is_crypto else vnd(row["amount"])
+    received = row["received_amount"]
+    actual = usdt_label(received) if is_crypto and received is not None else optional_vnd(received)
+    credited = optional_vnd(row["wallet_credit"])
+    return (identifier, customer_html(row, "orders", profile=True), f"<span class='tag'>{method}</span>",
+            quote, actual, f"<span class='number'>{credited}</span>", state)
 
 
 def orders_csv(rows):
@@ -105,10 +105,8 @@ def transactions_page(orders, section, query, *, export=False):
         fields = ["t.code", "CAST(t.buyer AS TEXT)", "c.display_name", "c.username"]
         if section == "orders":
             fields += ["t.title", "t.provider_code", "t.transaction_id"]
-        elif section == "wallet":
-            fields += ["t.transaction_id"]
         else:
-            fields += ["t.payout_reference", "t.bank"]
+            fields += ["t.transaction_id"]
         orders.db.create_function("shop_search", 1, lambda value: search_text(value or ""), deterministic=True)
         normalized = search_text(term)
         predicates.append("(" + " OR ".join(f"instr(shop_search({field}),?)>0" for field in fields) + ")")
@@ -124,7 +122,7 @@ def transactions_page(orders, section, query, *, export=False):
         predicates.append("t.state=?")
         params.append(state)
     where = "WHERE " + " AND ".join(predicates) if predicates else ""
-    extra, join = (ORDER_EXTRA, ORDER_JOIN) if section == "orders" else ("", "")
+    extra, join = (ORDER_EXTRA, ORDER_JOIN) if section == "orders" else (WALLET_EXTRA, WALLET_JOIN)
     result = orders.db.execute(f"""
         SELECT t.*, c.display_name, c.username {extra}
         FROM {table} AS t LEFT JOIN bot_customers AS c ON c.user_id=t.buyer {join}
@@ -188,8 +186,7 @@ def transactions_page(orders, section, query, *, export=False):
         scope = ("<nav class='related-tabs page-actions' aria-label='Thao tác ví'>"
                  "<a class='outline-button' href='/visitors#adjust-wallet'>Điều chỉnh ví</a>"
                  "<a class='outline-button' href='/sepay'>Đối soát SePay</a></nav>")
-    empty = {"orders": "Chưa có đơn hàng.", "wallet": "Chưa có yêu cầu nạp ví.",
-             "withdrawals": "Chưa có yêu cầu rút ví."}[section] if not clear else "Không có giao dịch phù hợp."
+    empty = {"orders": "Chưa có đơn hàng.", "wallet": "Chưa có yêu cầu nạp ví."}[section] if not clear else "Không có giao dịch phù hợp."
     body = table_html(columns, (transaction_cells(row, section, states) for row in result[:page_size]),
                       empty=empty, kind=section) + pager
     return page_heading(title) + scope + management_panel(panel_title, body, controls=control, summary=shortcuts + summary)
@@ -219,35 +216,3 @@ def order_details(row):
             + page_heading(f"Đơn {escape(row['code'])}")
             + f"<section class='panel'>{info}</section><section class='panel'><h2>Bàn giao</h2>{delivery}</section>")
 
-
-def withdrawal_details(row, saved=False):
-    code = escape(row["code"])
-    status = state_label(row["state"], WITHDRAWAL_STATES)
-    message = "<p class='notice' role='status'>Đã cập nhật yêu cầu rút.</p>" if saved else ""
-    fields = details_html((
-        ("Khách hàng", customer_html(row, "orders", profile=True)),
-        ("Số tiền", vnd(row["amount"])),
-        ("Trạng thái", status),
-        ("Ngân hàng", escape(row["bank"])),
-        ("Số tài khoản", escape(row["account"])),
-        ("Chủ tài khoản", escape(row["holder"])),
-        ("Thời gian yêu cầu", date_label(row["created"])),
-        ("Cập nhật gần nhất", date_label(row["updated"])),
-        ("Mã chuyển khoản", escape(row["payout_reference"] or "—")),
-    ))
-    form = (f"<form method='post' action='/withdrawals/{code}'>"
-            f"<input type='hidden' name='csrf' value='{FORM_TOKEN}'>")
-    actions = ""
-    if row["state"] == "pending":
-        actions = (form + "<button name='action' value='processing'>Nhận xử lý</button></form>"
-                   + form + "<button class='secondary' name='action' value='rejected'>Từ chối và hoàn ví</button></form>")
-    elif row["state"] == "processing":
-        actions = (form + "<label>Mã chuyển khoản <input name='reference' required maxlength='80'></label>"
-                   "<button name='action' value='paid'>Xác nhận đã chuyển</button></form>"
-                   + form + "<label><input type='checkbox' name='not_sent' value='1' required> Chưa chuyển tiền</label>"
-                   "<button class='secondary' name='action' value='rejected'>Hoàn lại ví</button></form>")
-    return ("<a class='back-link' href='/withdrawals'>← Yêu cầu rút ví</a>"
-            + page_heading(f"Yêu cầu {code}") + message +
-            f"<section class='panel'>{fields}</section>"
-            + (f"<section class='panel'><h2>Xử lý yêu cầu</h2><p>Chuyển thủ công qua ngân hàng, sau đó nhập mã giao dịch để báo khách.</p>"
-               f"<div class='actions'>{actions}</div></section>" if actions else ""))

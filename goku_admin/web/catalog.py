@@ -4,8 +4,8 @@ from contextlib import closing
 from html import escape
 from urllib.parse import urlencode
 
-from catalog_navigation import BRANDS, product_brand, search_text
-from supplier import SupplierCatalog, sale_cost
+from app.bot.navigation import BRANDS, product_brand, search_text
+from app.services.supplier import SupplierCatalog, sale_cost
 
 from .layout import FORM_TOKEN, icon, management_panel, status_html, table_html
 

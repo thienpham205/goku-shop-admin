@@ -9,10 +9,10 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 
-from sepay import Sepay
-from sepay_orders import BankOrders
-from shop_store import ShopStore
-from supplier import Fulfillment, SupplierCatalog, SupplierProduct
+from app.services.payments.sepay import Sepay
+from app.services.payments.sepay_orders import BankOrders
+from app.services.shop import ShopStore
+from app.services.supplier import Fulfillment, SupplierCatalog, SupplierProduct
 
 from goku_admin.auth import AdminAuth, add_user, password_hash
 from goku_admin.bot_config import parse_dotenv
@@ -24,10 +24,11 @@ from goku_admin.web.layout import NAVIGATION
 
 
 class AdminWebTests(TestCase):
-    def test_public_https_separates_shop_and_platform_admin_sessions(self):
+    def test_public_https_site_signs_in_operator_and_shop_accounts(self):
         with TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), web.Handler) as server:
             server.public_origin = "https://shop.example.com"
             server.tenants = TenantBots(Path(directory) / "tenants")
+            server.database = Path(directory) / "shop-123456.sqlite3"
             server.auth = AdminAuth("operator", password_hash("operator-password"),
                                     {"shop-user": password_hash("shop-password")}, public=True)
             worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
@@ -46,10 +47,6 @@ class AdminWebTests(TestCase):
             try:
                 self.assertEqual(request("/login", **{"Sec-Fetch-Site": "cross-site"})[0], 200)
                 self.assertEqual(request("/login", **{"X-Forwarded-Proto": "http"})[0], 403)
-                operator = {"username": "operator", "password": "operator-password"}
-                status, headers, _ = request("/login", data=operator)
-                self.assertEqual(status, 401)
-                self.assertNotIn("Set-Cookie", headers)
                 shop = {"username": "shop-user", "password": "shop-password"}
                 self.assertEqual(request("/login", data=shop, Origin=web.ORIGIN)[0], 403)
                 status, headers, _ = request("/login", data=shop)
@@ -60,21 +57,23 @@ class AdminWebTests(TestCase):
                 self.assertEqual(status, 200)
                 self.assertIn("Kết nối và chạy bot", body)
 
-                shop_cookie = headers["Set-Cookie"].split(";", 1)[0]
-                server.auth = AdminAuth("operator", password_hash("operator-password"))
-                server.login_heading = "Đăng nhập quản trị"
-                self.assertIn("Đăng nhập quản trị", request("/login")[2])
-                self.assertEqual(request("/bot-config", Cookie=shop_cookie)[0], 303)
-                self.assertEqual(request("/login", data=shop)[0], 401)
+                # Failed guesses against one account must not lock the other out.
+                for _ in range(5):
+                    self.assertEqual(request("/login", data=shop | {"password": "wrong"})[0], 401)
+                self.assertEqual(request("/login", data=shop)[0], 429)
+                operator = {"username": "operator", "password": "operator-password"}
                 status, headers, _ = request("/login", data=operator)
                 self.assertEqual(status, 303)
                 self.assertEqual(headers["Location"], "/")
                 self.assertIn("; Secure", headers["Set-Cookie"])
+                status, _, body = request("/bot-config", Cookie=headers["Set-Cookie"].split(";", 1)[0])
+                self.assertEqual(status, 200)
+                self.assertNotIn("Kết nối và chạy bot", body)
             finally:
                 server.shutdown()
                 worker.join()
 
-    def test_shared_catalog_orders_wallet_and_withdrawals(self):
+    def test_shared_catalog_orders_and_wallet(self):
         with TemporaryDirectory() as directory, closing(ShopStore(Path(directory) / "shop.sqlite3")) as store:
             orders = BankOrders(store)
             product = SupplierProduct("gpt1", "Gói GPT", "account", "40000", "VND", 3, "")
@@ -82,9 +81,8 @@ class AdminWebTests(TestCase):
                 catalog.save([product])
             store.remember_customer({"id": 200, "first_name": "Nguyễn An", "username": "nguyen_an"})
             store.remember_customer({"id": 199, "first_name": "Khách thử", "username": "khach_thu"})
-            deposit = orders.create_topup(200, 100_000)
-            orders.record_topup(deposit["code"], ("fixture-admin", 100_000, deposit["created"]))
-            _, withdrawal = orders.request_withdrawal(200, 93, 20_000, "VietinBank", "00123456789", "NGUYEN AN")
+            deposit = orders.create_topup(200, 80_000)
+            orders.record_topup(deposit["code"], ("fixture-admin", 80_000, deposit["created"]))
             order = orders.create(200, product)
             orders.record_transfer(order["code"], ("fixture-order", 40_000, order["created"]))
             orders.finish(orders.next_job(), Fulfillment("fulfilled", "demo<account>", "DEMO123"))
@@ -180,7 +178,6 @@ class AdminWebTests(TestCase):
                         self.assertEqual(request("/login", credentials, valid=False)[0], 403)
                         self.assertEqual(request("/login", credentials)[0], 303)
                         self.assertEqual(request("/register")[0], 404)
-                        path = "/withdrawals/" + withdrawal["code"]
                         self.assertIn("Gói GPT", request("/")[1])
                         self.assertIn("Chưa kết nối SePay.", request("/sepay")[1])
                         for route, _, _ in NAVIGATION:
@@ -191,18 +188,18 @@ class AdminWebTests(TestCase):
                         orders_page = request("/orders?buyer=200")[1]
                         self.assertIn("href='/visitors/200'", orders_page)
                         self.assertIn("href='/wallet?buyer=200'", orders_page)
-                        self.assertIn("href='/withdrawals?buyer=200'", orders_page)
                         self.assertIn("Tổng kết quả", orders_page)
                         self.assertIn("Lọc nhanh đơn hàng", orders_page)
                         self.assertIn("Xem chi tiết", orders_page)
                         self.assertIn("Giới hạn", orders_page)
                         self.assertIn("Đã giao<span class='chip-count'>1</span>", orders_page)
-                        self.assertIn("aria-label='1 đơn cần xử lý'", orders_page)
+                        self.assertIn("Đã hoàn ví<span class='chip-count'>1</span>", request("/orders")[1])
+                        self.assertNotIn("đơn cần xử lý", orders_page)  # the underpaid order was refunded
                         revenue = request("/revenue")[1]
                         self.assertIn("<svg class='chart'", revenue)
                         self.assertIn("<polyline class='chart-line'", revenue)
                         self.assertIn("40.000 ₫", revenue)
-                        self.assertNotIn("80.000 ₫", revenue)  # the underpaid order under review is not revenue
+                        self.assertNotIn("80.000 ₫", revenue)  # the refunded underpaid order is not revenue
                         bars = request("/revenue?mode=month&metric=orders&chart=bar&month=2026-01")[1]
                         self.assertIn("<rect class='chart-bar'", bars)
                         self.assertIn(">T12</text>", bars)
@@ -215,15 +212,14 @@ class AdminWebTests(TestCase):
                         visitor_page = request("/visitors/200")[1]
                         self.assertIn("href='/orders?buyer=200'", visitor_page)
                         self.assertIn("href='/wallet?buyer=200'", visitor_page)
-                        self.assertIn("href='/withdrawals?buyer=200'", visitor_page)
                         self.assertIn("href='/visitors#adjust-wallet'", request("/wallet")[1])
                         server.sepay = Sepay("fixture", "00000000-0000-0000-0000-000000000000", sandbox=True)
                         with patch.object(Sepay, "transactions", return_value=[
-                            {"amount_in": 100_000, "transaction_date": "2026-12-11T10:00:00", "code": deposit["code"]},
+                            {"amount_in": 80_000, "transaction_date": "2026-12-11T10:00:00", "code": deposit["code"]},
                             {"amount_in": 40_000, "transaction_date": "2026-12-11T10:01:00", "code": order["code"]},
                         ]):
                             sepay_page = request("/sepay")[1]
-                            self.assertIn("140.000 ₫", sepay_page)
+                            self.assertIn("120.000 ₫", sepay_page)
                             self.assertIn(f"href='/wallet?q={deposit['code']}'", sepay_page)
                             self.assertIn(f"href='/orders?q={order['code']}'", sepay_page)
                         self.assertIn("@nguyen_an", request("/wallet?q=%40nguyen_an")[1])
@@ -231,21 +227,9 @@ class AdminWebTests(TestCase):
                         self.assertNotIn("demo&lt;account&gt;", request("/orders")[1])
                         self.assertIn("demo&lt;account&gt;", request("/orders/" + order["code"])[1])
                         self.assertIn("1.000 ₫", request("/orders/" + underpaid["code"])[1])
-                        self.assertNotIn("00123456789", request("/withdrawals")[1])
-                        self.assertIn("00123456789", request(path)[1])
-                        self.assertEqual(request(path, {"action": "processing"}, valid=False)[0], 403)
-                        self.assertEqual(request(path, {"action": "paid", "reference": "DEBIT42"})[0], 409)
-                        self.assertEqual(request(path, {"action": "processing"})[0], 303)
-                        self.assertEqual(request(path, {"action": "rejected"})[0], 409)
-                        self.assertEqual(request(path, {"action": "paid", "reference": "DEBIT42"})[0], 303)
-                        self.assertEqual(request(path, {"action": "paid", "reference": "DEBIT42"})[0], 409)
-                        _, second = orders.request_withdrawal(200, 94, 10_000, "VietinBank", "00123456789", "NGUYEN AN")
-                        path = "/withdrawals/" + second["code"]
-                        self.assertEqual(request(path, {"action": "processing"})[0], 303)
-                        self.assertEqual(request(path, {"action": "paid", "reference": "debit42"})[0], 400)
-                        self.assertEqual(request(path, {"action": "rejected", "not_sent": "1"})[0], 303)
-                        self.assertEqual(request(path, {"action": "rejected", "not_sent": "1"})[0], 409)
+                        self.assertEqual(request("/withdrawals")[0], 404)
                         self.assertEqual(orders.balance(200), 80_000)
+                        self.assertEqual(orders.balance(201), 1_000)
 
                         status, visitors = request("/visitors")
                         self.assertEqual(status, 200)

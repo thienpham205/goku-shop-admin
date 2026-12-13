@@ -10,10 +10,10 @@ from threading import Thread
 from time import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from sepay import Sepay
-from sepay_orders import BankOrders, VN_TIME, WITHDRAWAL_CODE
-from shop_store import ShopStore
-from supplier import sale_cost
+from app.services.payments.sepay import Sepay
+from app.services.payments.sepay_orders import BankOrders, VN_TIME
+from app.services.shop import ShopStore
+from app.services.supplier import sale_cost
 
 from .. import ROOT, read_config
 from ..auth import AdminAuth, session_cookie, session_from_cookie
@@ -23,7 +23,7 @@ from .catalog import product_table, read_catalog
 from .layout import (CUSTOMER_ID, FORM_TOKEN, LOGIN_TOKEN, admin_shell, date_label, document, management_panel,
                      metric, metric_strip, page_heading)
 from .orders import (ATTENTION_STATES, ORDER_CODE, ORDER_EXTRA, ORDER_JOIN, SECTIONS, order_details,
-                     transactions_page, withdrawal_details)
+                     transactions_page)
 from .revenue import revenue_page
 from .sepay_page import sepay_page
 from .wallet import ADJUSTMENT_REFERENCE, CUSTOMER_PATH, conversion_preview, visitor_details, visitors_page
@@ -34,7 +34,6 @@ PORT = 4194
 PUBLIC_PORT = 4195
 
 
-PUBLIC_ADMIN_PORT = 4196
 
 
 ORIGIN = f"http://127.0.0.1:{PORT}"
@@ -129,7 +128,7 @@ class Handler(BaseHTTPRequestHandler):
     def login_page(self, destination, code=200, error=""):
         notice = f"<p class='notice notice-error' role='alert'>{escape(error)}</p>" if error else ""
         shop = escape(getattr(self.server, "shop_name", "GoKu Shop"))
-        heading = getattr(self.server, "login_heading", "Đăng nhập")
+        heading = "Đăng nhập"
         content = (f"<main class='login-screen'><section class='panel login-panel'><p>{shop}</p>"
                    f"<h1>{escape(heading)}</h1>" + notice
                    + "<form class='config-form' method='post' action='/login'>"
@@ -334,14 +333,6 @@ class Handler(BaseHTTPRequestHandler):
                     if row is not None:
                         self.page(order_details(row))
                         return
-                if section == "withdrawals" and WITHDRAWAL_CODE.fullmatch(code):
-                    row = orders.db.execute("""
-                        SELECT t.*, c.display_name, c.username FROM wallet_withdrawals AS t
-                        LEFT JOIN bot_customers AS c ON c.user_id=t.buyer WHERE t.code=?
-                    """, (code,)).fetchone()
-                    if row is not None:
-                        self.page(withdrawal_details(row, saved=query.get("saved") == ["1"]))
-                        return
                 self.page("<h1>Không tìm thấy giao dịch</h1>", 404)
                 return
             updated, products = read_catalog(self.database)
@@ -462,10 +453,6 @@ class Handler(BaseHTTPRequestHandler):
         if match := CUSTOMER_PATH.fullmatch(self.path):
             self.save_wallet_adjustment(int(match[1]), fields)
             return
-        prefix = "/withdrawals/"
-        if self.path.startswith(prefix) and WITHDRAWAL_CODE.fullmatch(self.path[len(prefix):]):
-            self.save_withdrawal(self.path[len(prefix):], fields)
-            return
         self.send_error(404)
 
     def redirect(self, location, *, cookie=None):
@@ -545,24 +532,6 @@ class Handler(BaseHTTPRequestHandler):
                 return
         self.redirect(f"{return_path}?saved=1" if list_query is None else f"{return_path}&saved=1#adjust-wallet")
 
-    def save_withdrawal(self, code, fields):
-        action = fields.get("action", [""])[0]
-        reference = fields.get("reference", [""])[0].strip()
-        location = f"/withdrawals/{code}"
-        try:
-            with closing(ShopStore(self.database)) as store:
-                orders = BankOrders(store)
-                # A stale pending-page rejection must not release an in-progress payout.
-                changed = orders.resolve_withdrawal(code, action, reference,
-                                                    not_sent=fields.get("not_sent") == ["1"])
-        except ValueError as error:
-            self.page(f"<h1>{escape(str(error))}</h1><p><a href='{location}'>Về yêu cầu rút</a></p>", 400)
-            return
-        if not changed:
-            self.page(f"<h1>Yêu cầu đã thay đổi</h1><p><a href='{location}'>Xem trạng thái hiện tại</a></p>", 409)
-            return
-        self.redirect(location + "?saved=1")
-
     def save_product(self, fields):
         try:
             product_id = fields["product"][0]
@@ -598,46 +567,33 @@ def main():
     tenant_root = (ROOT / Path(values.get("TENANT_ROOT") or "data/tenants").expanduser()).resolve()
     primary = BOT_DATABASE.fullmatch(database.name)
     tenants = TenantBots(tenant_root, primary_bot_id=primary[1] if primary else "")
-    shop_origin = values.get("PUBLIC_WEB_ORIGIN", "").strip()
-    operator_origin = values.get("PUBLIC_ADMIN_ORIGIN", "").strip()
-    for origin in (shop_origin, operator_origin):
-        if origin and not re.fullmatch(r"https://[a-z0-9.-]+(?::[0-9]{1,5})?", origin):
-            raise SystemExit("Địa chỉ công khai phải là URL HTTPS không có đường dẫn.")
-    if shop_origin and shop_origin == operator_origin:
-        raise SystemExit("Cổng chủ cửa hàng và cổng quản trị cần hai địa chỉ riêng.")
+    public_origin = values.get("PUBLIC_WEB_ORIGIN", "").strip()
+    if public_origin and not re.fullmatch(r"https://[a-z0-9.-]+(?::[0-9]{1,5})?", public_origin):
+        raise SystemExit("Địa chỉ công khai phải là URL HTTPS không có đường dẫn.")
     shop_name = values.get("SHOP_NAME", "").strip() or "GoKu Shop"
     bot_username = values.get("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@")
     sepay = Sepay(values.get("SEPAY_API_TOKEN", "").strip(), values.get("SEPAY_BANK_ACCOUNT_ID", "").strip(),
                   values.get("SEPAY_SANDBOX", "0") == "1")
 
-    def operator_workspace(server):
-        server.database = database
-        server.bot_username = bot_username
-        server.sepay = sepay
+    if values.get("PUBLIC_ADMIN_ORIGIN", "").strip():
+        print("PUBLIC_ADMIN_ORIGIN không còn dùng: quản trị viên đăng nhập qua PUBLIC_WEB_ORIGIN.", flush=True)
+
+    def workspace(server, auth, origin=""):
+        server.auth, server.tenants, server.shop_name, server.public_origin = auth, tenants, shop_name, origin
+        server.database, server.bot_username, server.sepay = database, bot_username, sepay
 
     with ExitStack() as stack:
         server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", PORT), Handler))
-        server.auth, server.tenants, server.shop_name = auth, tenants, shop_name
-        operator_workspace(server)
-
-        def start_https(port, origin, auth, heading, *, operator=False):
-            endpoint = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", port), Handler))
-            endpoint.auth = auth
-            endpoint.tenants, endpoint.public_origin, endpoint.shop_name = tenants, origin, shop_name
-            endpoint.login_heading = heading
-            if operator:
-                operator_workspace(endpoint)
+        workspace(server, auth)
+        if public_origin:
+            # One public site for everyone: the account decides between operator and shop workspace.
+            endpoint = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", PUBLIC_PORT), Handler))
+            workspace(endpoint, AdminAuth.from_config(values, public=True), public_origin)
             thread = Thread(target=endpoint.serve_forever, daemon=True)
             thread.start()
             stack.callback(thread.join)
             stack.callback(endpoint.shutdown)
-            print(f"{heading} · {origin}/", flush=True)
-
-        if shop_origin:
-            start_https(PUBLIC_PORT, shop_origin, AdminAuth.from_config(values, public=True), "Đăng nhập chủ cửa hàng")
-        if operator_origin:
-            operator_auth = AdminAuth(auth.admin.username, values["ADMIN_WEB_PASSWORD_HASH"])
-            start_https(PUBLIC_ADMIN_PORT, operator_origin, operator_auth, "Đăng nhập quản trị", operator=True)
+            print(f"Đăng nhập công khai · {public_origin}/", flush=True)
         print(f"Quản trị {shop_name} · {ORIGIN}/", flush=True)
         server.serve_forever()
 
