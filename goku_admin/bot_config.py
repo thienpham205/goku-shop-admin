@@ -23,10 +23,10 @@ CONFIG_TABS = {
         ("CATALOG_BRAND_LOGOS", "Hiển thị logo thương hiệu tùy chỉnh", "checkbox", 1),
     )),
     "sepay": ("SePay và mã QR", (
-        ("SEPAY_API_TOKEN", "Token API SePay", "password", 384),
+        ("SEPAY_QR_BANK", "Ngân hàng", "text", 32),
+        ("SEPAY_QR_ACCOUNT", "Số tài khoản ngân hàng", "text", 40),
+        ("SEPAY_API_TOKEN", "API key SePay", "password", 384),
         ("SEPAY_BANK_ACCOUNT_ID", "UUID tài khoản nhận trong SePay", "text", 36),
-        ("SEPAY_QR_BANK", "Mã ngân hàng dùng trên QR", "text", 32),
-        ("SEPAY_QR_ACCOUNT", "Số tài khoản trên QR", "text", 40),
         ("SEPAY_QR_PREFIX", "Tiền tố nội dung QR (nếu có)", "text", 24),
         ("SEPAY_SANDBOX", "Dùng môi trường thử nghiệm SePay", "checkbox", 1),
     )),

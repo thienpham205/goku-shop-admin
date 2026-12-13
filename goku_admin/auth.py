@@ -6,14 +6,14 @@ from hashlib import pbkdf2_hmac
 from http.cookies import CookieError, SimpleCookie
 import json
 import os
-from pathlib import Path
 import re
 from secrets import compare_digest, token_bytes, token_urlsafe
 import sys
 from threading import Lock
 from time import monotonic
 
-from bot_configuration import parse_dotenv, update_dotenv
+from . import ROOT
+from .bot_config import parse_dotenv, update_dotenv
 
 
 COOKIE_NAME = "goku_admin_session"
@@ -71,7 +71,7 @@ def configured_users(values):
 class AdminAuth:
     def __init__(self, username, verifier, users=None, *, public=False):
         if not verifier:
-            raise ValueError("Hãy chạy python -m admin_auth để cấp tài khoản quản trị.")
+            raise ValueError("Hãy chạy python -m goku_admin.auth để cấp tài khoản quản trị.")
         self.admin = WebAccount.from_hash(username, verifier, is_admin=True)
         users = users or {}
         if username in users:
@@ -132,8 +132,7 @@ class AdminAuth:
 
 
 def provision():
-    root = Path(__file__).resolve().parent
-    dotenv = root / ".env"
+    dotenv = ROOT / ".env"
     if not dotenv.is_file():
         raise SystemExit("Tạo .env từ .env.example trước khi cấp tài khoản quản trị.")
     values = parse_dotenv(dotenv.read_text(encoding="utf-8-sig")) | dict(os.environ)
@@ -143,7 +142,7 @@ def provision():
     password = token_urlsafe(24)
     verifier = password_hash(password)
     AdminAuth(username, verifier)
-    credentials = root / ".env.admin-login"
+    credentials = ROOT / ".env.admin-login"
     fd = os.open(credentials, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as file:
@@ -174,9 +173,9 @@ if __name__ == "__main__":
         if not 1 <= len(password) <= 256 or password != getpass("Nhập lại mật khẩu: "):
             raise SystemExit("Mật khẩu chưa hợp lệ hoặc không khớp.")
         try:
-            add_user(Path(__file__).with_name(".env"), sys.argv[2], password_hash(password))
+            add_user(ROOT / ".env", sys.argv[2], password_hash(password))
         except (OSError, ValueError) as error:
             raise SystemExit(str(error)) from None
         print("Đã cấp tài khoản chủ cửa hàng. Khởi động lại web để áp dụng.")
     else:
-        raise SystemExit("Cách dùng: python -m admin_auth [add-user TÊN]")
+        raise SystemExit("Cách dùng: python -m goku_admin.auth [add-user TÊN]")

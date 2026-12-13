@@ -10,7 +10,7 @@ import sys
 from threading import Event
 from time import monotonic
 
-from tenant_bots import TenantBots
+from .tenants import TenantBots
 
 
 def bot_environment(tenant):

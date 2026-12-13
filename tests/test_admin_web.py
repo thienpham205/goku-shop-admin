@@ -9,21 +9,23 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 
-import admin_web
-from admin_auth import AdminAuth, add_user, password_hash
-from bot_configuration import parse_dotenv
 from sepay import Sepay
 from sepay_orders import BankOrders
 from shop_store import ShopStore
 from supplier import Fulfillment, SupplierCatalog, SupplierProduct
-from tenant_bots import TenantBots
-from tenant_import import import_shop
-from tenant_worker import Supervisor
+
+from goku_admin.auth import AdminAuth, add_user, password_hash
+from goku_admin.bot_config import parse_dotenv
+from goku_admin.tenant_import import import_shop
+from goku_admin.tenant_worker import Supervisor
+from goku_admin.tenants import TenantBots
+from goku_admin.web import server as web
+from goku_admin.web.layout import NAVIGATION
 
 
 class AdminWebTests(TestCase):
     def test_public_https_separates_shop_and_platform_admin_sessions(self):
-        with TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), admin_web.Handler) as server:
+        with TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), web.Handler) as server:
             server.public_origin = "https://shop.example.com"
             server.tenants = TenantBots(Path(directory) / "tenants")
             server.auth = AdminAuth("operator", password_hash("operator-password"),
@@ -35,7 +37,7 @@ class AdminWebTests(TestCase):
                 headers = {"Host": "shop.example.com", "X-Forwarded-Proto": "https", "Origin": server.public_origin,
                            "Content-Type": "application/x-www-form-urlencoded"}
                 headers.update(override)
-                body = None if data is None else urlencode(data | {"csrf": admin_web.LOGIN_TOKEN})
+                body = None if data is None else urlencode(data | {"csrf": web.LOGIN_TOKEN})
                 with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=3)) as client:
                     client.request("GET" if body is None else "POST", path, body, headers)
                     response = client.getresponse()
@@ -49,7 +51,7 @@ class AdminWebTests(TestCase):
                 self.assertEqual(status, 401)
                 self.assertNotIn("Set-Cookie", headers)
                 shop = {"username": "shop-user", "password": "shop-password"}
-                self.assertEqual(request("/login", data=shop, Origin=admin_web.ORIGIN)[0], 403)
+                self.assertEqual(request("/login", data=shop, Origin=web.ORIGIN)[0], 403)
                 status, headers, _ = request("/login", data=shop)
                 self.assertEqual(status, 303)
                 self.assertIn("; Secure", headers["Set-Cookie"])
@@ -90,7 +92,7 @@ class AdminWebTests(TestCase):
             underpaid = orders.create(201, product)
             orders.record_transfer(underpaid["code"], ("fixture-underpaid", 1_000, underpaid["created"]))
 
-            with ThreadingHTTPServer(("127.0.0.1", 0), admin_web.Handler) as server:
+            with ThreadingHTTPServer(("127.0.0.1", 0), web.Handler) as server:
                 server.database = Path(directory) / "shop.sqlite3"
                 env = Path(directory) / "admin.env"
                 admin_hash = password_hash("fixture-password")
@@ -108,13 +110,13 @@ class AdminWebTests(TestCase):
                 worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
                 worker.start()
                 try:
-                    with patch.multiple(admin_web, PORT=server.server_port, ORIGIN=origin):
+                    with patch.multiple(web, PORT=server.server_port, ORIGIN=origin):
                         cookie = ""
 
                         def request(path, data=None, valid=True):
                             nonlocal cookie
                             with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=3)) as client:
-                                token = admin_web.LOGIN_TOKEN if path == "/login" else admin_web.FORM_TOKEN
+                                token = web.LOGIN_TOKEN if path == "/login" else web.FORM_TOKEN
                                 form = None if data is None else data | {"csrf": token if valid else ""}
                                 body = None if form is None else urlencode(form)
                                 client.request("GET" if body is None else "POST", path, body, {
@@ -140,18 +142,22 @@ class AdminWebTests(TestCase):
                         self.assertEqual(request("/orders?export=csv")[0], 303)
                         self.assertEqual(request("/visitors/200", {"action": "credit"})[0], 403)
                         self.assertEqual(request("/bot-connect", {"token": "123456:fixture"})[0], 400)
-                        with patch("tenant_bots.telegram_identity", return_value=("654321", "OwnerShopBot", False)):
+                        with patch("goku_admin.tenants.telegram_identity", return_value=("654321", "OwnerShopBot", False)):
                             self.assertEqual(request("/bot-connect", {"token": "654321:first_fixture"})[0], 303)
                         self.assertIn("https://t.me/OwnerShopBot", request("/bot-config")[1])
                         self.assertNotIn("first_fixture", request("/bot-config")[1])
                         self.assertEqual(request("/visitors/200")[0], 404)
                         self.assertNotIn(order["code"], request("/orders?export=csv")[1])
                         self.assertEqual(request("/bot-config?tab=sepay", {"SEPAY_API_TOKEN": "owner_private"})[0], 303)
-                        self.assertEqual(request("/bot-config?tab=binance", {"BINANCE_API_KEY": "owner_binance"})[0], 303)
+                        self.assertEqual(request("/bot-config?tab=binance", {"BINANCE_API_KEY": "owner_binance",
+                                                                             "BINANCE_USDT_VND_RATE": "25000"})[0], 303)
                         owner = server.tenants.find("fixture-customer")
                         with closing(ShopStore(owner.database)) as personal:
                             personal.remember_customer({"id": 200, "first_name": "Owner customer", "username": "owner_customer"})
-                        self.assertIn("@owner_customer", request("/visitors")[1])
+                        tenant_visitors = request("/visitors")[1]
+                        self.assertIn("@owner_customer", tenant_visitors)
+                        self.assertIn("name='vnd_rate' inputmode='decimal' maxlength='21' value='25000'", tenant_visitors)
+                        self.assertIn("0.00 USDT", tenant_visitors)
                         self.assertNotIn("@nguyen_an", request("/visitors")[1])
                         self.assertNotIn("owner_private", request("/bot-config?tab=sepay")[1])
                         self.assertEqual(request("/bot-runtime", {"action": "stop"})[0], 303)
@@ -160,9 +166,9 @@ class AdminWebTests(TestCase):
                         self.assertTrue(server.tenants.find("fixture-customer").enabled)
                         self.assertEqual(request("/logout", {})[0], 303)
                         self.assertEqual(request("/login", {"username": "fixture-other", "password": "fixture-other-password"})[0], 303)
-                        with patch("tenant_bots.telegram_identity", return_value=("654321", "OwnerShopBot", False)):
+                        with patch("goku_admin.tenants.telegram_identity", return_value=("654321", "OwnerShopBot", False)):
                             self.assertEqual(request("/bot-connect", {"token": "654321:first_fixture"})[0], 400)
-                        with patch("tenant_bots.telegram_identity", return_value=("654322", "OtherShopBot", False)):
+                        with patch("goku_admin.tenants.telegram_identity", return_value=("654322", "OtherShopBot", False)):
                             self.assertEqual(request("/bot-connect", {"token": "654322:other_fixture"})[0], 303)
                         self.assertIn("https://t.me/OtherShopBot", request("/bot-config")[1])
                         self.assertNotIn("OwnerShopBot", request("/bot-config")[1])
@@ -177,7 +183,7 @@ class AdminWebTests(TestCase):
                         path = "/withdrawals/" + withdrawal["code"]
                         self.assertIn("Gói GPT", request("/")[1])
                         self.assertIn("Chưa kết nối SePay.", request("/sepay")[1])
-                        for route, _, _ in admin_web.NAVIGATION:
+                        for route, _, _ in NAVIGATION:
                             status, page = request(route)
                             self.assertEqual(status, 200)
                             self.assertIn(f"href='{route}' aria-current='page'", page)
@@ -190,6 +196,17 @@ class AdminWebTests(TestCase):
                         self.assertIn("Lọc nhanh đơn hàng", orders_page)
                         self.assertIn("Xem chi tiết", orders_page)
                         self.assertIn("Giới hạn", orders_page)
+                        self.assertIn("Đã giao<span class='chip-count'>1</span>", orders_page)
+                        self.assertIn("aria-label='1 đơn cần xử lý'", orders_page)
+                        revenue = request("/revenue")[1]
+                        self.assertIn("<svg class='chart'", revenue)
+                        self.assertIn("<polyline class='chart-line'", revenue)
+                        self.assertIn("40.000 ₫", revenue)
+                        self.assertNotIn("80.000 ₫", revenue)  # the underpaid order under review is not revenue
+                        bars = request("/revenue?mode=month&metric=orders&chart=bar&month=2026-01")[1]
+                        self.assertIn("<rect class='chart-bar'", bars)
+                        self.assertIn(">T12</text>", bars)
+                        self.assertEqual(request("/revenue?month=bad&mode=bad")[0], 200)
                         status, exported = request("/orders?export=csv&state=fulfilled&limit=100")
                         self.assertEqual(status, 200)
                         self.assertIn(order["code"], exported)
@@ -235,7 +252,7 @@ class AdminWebTests(TestCase):
                         self.assertIn("Người truy cập bot", visitors)
                         self.assertIn("Tổng số dư VND", visitors)
                         self.assertIn("Số dư VND ↓</th><th scope='col' role='columnheader'>Số dư USDT</th>", visitors)
-                        self.assertIn("aria-label='Bot chưa lưu số dư USDT'", visitors)
+                        self.assertIn("aria-label='Chưa đặt tỷ giá USDT'", visitors)
                         self.assertLess(visitors.index("@nguyen_an"), visitors.index("@khach_thu"))
                         self.assertIn("0 ₫", visitors)
                         self.assertIn("@nguyen_an", request("/visitors?q=nguyen+an")[1])
@@ -301,7 +318,7 @@ class AdminWebTests(TestCase):
                         self.assertIn("# giữ chú thích\n", saved)
                         self.assertIn("CANBOSO_API_KEY=keep", saved)
                         self.assertIn("Xin chào\nChúc bạn vui!", request(config_page)[1])
-                        with patch.object(admin_web.BotConfiguration, "verify", return_value=("ExampleBot", False)):
+                        with patch.object(web.BotConfiguration, "verify", return_value=("ExampleBot", False)):
                             self.assertIn("https://t.me/ExampleBot", request("/bot-config?verify=1")[1])
                         original_cookie = cookie
                         self.assertEqual(request("/logout", {}, valid=False)[0], 403)
@@ -315,12 +332,12 @@ class AdminWebTests(TestCase):
     def test_worker_starts_and_stops_only_the_requested_bot(self):
         with TemporaryDirectory() as directory:
             registry = TenantBots(Path(directory))
-            with patch("tenant_bots.telegram_identity", return_value=("654321", "OwnerShopBot", False)):
+            with patch("goku_admin.tenants.telegram_identity", return_value=("654321", "OwnerShopBot", False)):
                 registry.attach("owner", "654321:fixture")
             supervisor = Supervisor(registry, Path(directory))
             bot = Mock()
             bot.poll.return_value = None
-            with patch("tenant_worker.subprocess.Popen", return_value=bot) as start, patch.dict("os.environ", {"BOT_TOKEN": "primary"}):
+            with patch("goku_admin.tenant_worker.subprocess.Popen", return_value=bot) as start, patch.dict("os.environ", {"BOT_TOKEN": "primary"}):
                 supervisor.reconcile()
                 env = start.call_args.kwargs["env"]
                 self.assertEqual(env["GOKU_BOT_ROOT"], str(registry.find("owner").directory))
@@ -345,10 +362,10 @@ class AdminWebTests(TestCase):
                       "SEPAY_WEBHOOK_SECRET": "webhook-only", "BINANCE_PAY_API_KEY": "fixture-key",
                       "BINANCE_PAY_API_SECRET": "fixture-secret", "BINANCE_VND_PER_USDT": "25000",
                       "CATALOG_BRAND_LOGOS": "0"}
-            with patch("tenant_bots.telegram_identity", return_value=("654321", "ImportedShopBot", False)):
+            with patch("goku_admin.tenants.telegram_identity", return_value=("654321", "ImportedShopBot", False)):
                 tenant = import_shop(registry, "owner", values)
             self.assertTrue(tenant.enabled)
-            config = admin_web.BotConfiguration(tenant.database, managed=True).read()
+            config = web.BotConfiguration(tenant.database, managed=True).read()
             self.assertEqual(config["BOT_TOKEN"], "654321:fixture")
             self.assertEqual(config["CATALOG_BRAND_LOGOS"], "0")
             self.assertEqual(config["SEPAY_QR_BANK"], "MBBank")
@@ -356,6 +373,6 @@ class AdminWebTests(TestCase):
             self.assertEqual(config["BINANCE_API_SECRET"], "fixture-secret")
             self.assertEqual(config["BINANCE_USDT_VND_RATE"], "25000")
             updated = import_shop(registry, "owner", {"SUPPORT_USERNAME": "ExampleContact"})
-            config = admin_web.BotConfiguration(updated.database, managed=True).read()
+            config = web.BotConfiguration(updated.database, managed=True).read()
             self.assertEqual(config["SUPPORT_USERNAME"], "ExampleContact")
             self.assertEqual(config["BOT_TOKEN"], "654321:fixture")

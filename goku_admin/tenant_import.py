@@ -5,10 +5,10 @@ import json
 from pathlib import Path
 import sys
 
-from admin_auth import AdminAuth
-from admin_web import ROOT, read_config
-from bot_configuration import BOT_DATABASE, CONFIG_TABS, BotConfiguration, BotConfigurationError, clean_settings, parse_dotenv
-from tenant_bots import TenantBots
+from .auth import AdminAuth
+from . import ROOT, read_config
+from .bot_config import BOT_DATABASE, CONFIG_TABS, BotConfiguration, BotConfigurationError, clean_settings, parse_dotenv
+from .tenants import TenantBots
 
 
 ALIASES = {

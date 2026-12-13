@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import sqlite3
 
-from bot_configuration import BOT_TOKEN, BotConfigurationError, telegram_identity
+from .bot_config import BOT_TOKEN, BotConfigurationError, telegram_identity
 
 
 @dataclass(frozen=True)
