@@ -21,8 +21,9 @@ from ..auth import USERNAME, AdminAuth, add_user, password_hash, session_cookie,
 from ..bot_config import BOT_CONFIG_TABS, CONFIG_TABS, DEFAULT_ON, BotConfiguration, BotConfigurationError
 from ..tenants import registry_from_config
 from .accounts import ACCOUNT_PATH, account_page, accounts_page, workspaces
-from .catalog import (PRODUCT_PATH, find_product, new_product_page, open_catalog, own_products, parse_items, parse_name,
-                      parse_price, product_page, products_page, read_catalog, return_query)
+from .featured import featured_page, offer_values
+from .catalog import (PRODUCT_PATH, find_product, new_product_page, open_catalog, own_products, parse_details, parse_items,
+                      parse_name, parse_price, product_page, products_page, read_catalog, return_query)
 from .layout import (ADMIN_NAVIGATION, CUSTOMER_ID, FORM_TOKEN, LOGIN_TOKEN, NAVIGATION_PARENTS, admin_shell, date_label,
                      document, management_panel, metric, metric_strip, page_heading)
 from .orders import (ATTENTION_STATES, CANCEL_PATH, ORDER_CODE, ORDER_EXTRA, ORDER_JOIN, SECTIONS, order_details,
@@ -282,7 +283,7 @@ class Handler(BaseHTTPRequestHandler):
                 f"<button name='action' value='{action}'>{label}</button>"
                 "<a class='outline-button' href='/bot-config'>Làm mới trạng thái</a></form></section>")
 
-    def bot_config_page(self, config, tab, *, saved=False, verify=False, error="", code=200):
+    def bot_config_page(self, config, tab, *, saved=False, verify=False, error="", code=200, query=None):
         controls = "".join(
             f"<a class='outline-button' href='/bot-config?tab={key}'"
             + (" aria-current='page'" if key == tab else "") + f">{label}</a>"
@@ -291,6 +292,12 @@ class Handler(BaseHTTPRequestHandler):
         heading = page_heading("Cấu hình bot") + f"<nav class='related-tabs order-shortcuts' aria-label='Cấu hình'>{controls}</nav>"
         if tab == "guide":
             self.page(heading + BOT_GUIDE)
+            return
+        if tab == "featured":
+            with closing(ShopStore(self.database)) as store:
+                mine, own = own_products(store)
+                self.page(heading + featured_page(mine + read_catalog(self.database)[1], own, BankOrders(store), query or {},
+                                                  error=error), code)
             return
         if not config.available:
             self.page(heading + management_panel("Kết nối dự án bot", "<p>Chưa tìm thấy tệp .env của bot cạnh thư mục dữ liệu SQLite.</p>"), code)
@@ -414,7 +421,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(404)
                 return
             self.bot_config_page(self.bot_configuration(), tab, saved=query.get("saved") == ["1"],
-                                 verify=tab == "telegram" and query.get("verify") == ["1"])
+                                 verify=tab == "telegram" and query.get("verify") == ["1"], query=query)
             return
         with closing(ShopStore(self.database)) as store:
             orders = BankOrders(store)
@@ -601,7 +608,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if config_request:
             tab = parse_qs(target.query).get("tab", ["telegram"])[0]
-            if tab not in BOT_CONFIG_TABS or tab == "guide":
+            if tab not in BOT_CONFIG_TABS or tab not in CONFIG_TABS:
                 self.send_error(404)
                 return
             config = self.bot_configuration()
@@ -615,6 +622,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if target.path == "/products/new":
             self.create_product(fields)
+            return
+        if target.path == "/bot-config/featured":
+            self.save_featured(fields)
             return
         if match := PRODUCT_PATH.fullmatch(target.path):
             self.save_product(match[1], match[2], fields)
@@ -797,19 +807,53 @@ class Handler(BaseHTTPRequestHandler):
         return product, BankOrders(store).offer(product.product_id), own.get(product.product_id)
 
     def create_product(self, fields):
-        name, price = fields.get("name", [""])[0], fields.get("price", [""])[0]
         try:
-            title, amount = parse_name(name), parse_price(price)
+            title, amount = parse_name(fields.get("name", [""])[0]), parse_price(fields.get("price", [""])[0])
+            details = parse_details(fields)
             items = parse_items(fields.get("items", [""])[0], optional=True)
         except ValueError as error:
-            self.page(new_product_page(error=str(error), name=name, price=price), 400)
+            self.page(new_product_page(error=str(error), form=fields), 400)
             return
         sku = f"sp{token_hex(5)}"
         with closing(ShopStore(self.database)) as store:
             store.upsert_product(sku, title, amount)
+            store.set_details(sku, *details)
             if items:
                 store.add_stock(sku, items)
         self.redirect(f"/products/{source_ref(OWN_PREFIX + sku)}?saved=created")
+
+    def save_featured(self, fields):
+        """Add a product to the featured list, move it up or down, or take it out."""
+        action, reference = fields.get("action", [""])[0], fields.get("product", [""])[0]
+        back = parse_qs(fields.get("back", [""])[0])
+        query = {key: back[key][:1] for key in ("view", "q") if key in back}
+        with closing(ShopStore(self.database)) as store:
+            orders = BankOrders(store)
+            ids = orders.featured()
+            current = next((product_id for product_id in ids if source_ref(product_id) == reference), None)
+            if action == "add":
+                mine, _ = own_products(store)
+                product = find_product(reference, mine + read_catalog(self.database)[1])
+                if product is None:
+                    self.bot_config_page(None, "featured", error="Không tìm thấy sản phẩm.", code=404, query=query)
+                    return
+                if current is None:
+                    price, limit, sale_price = offer_values(product, orders.offer(product.product_id))
+                    orders.save_offer(product.product_id, price, limit, True, sale_price)
+            elif current and action in {"up", "down", "remove"}:
+                index = ids.index(current)
+                if action == "remove":
+                    ids.remove(current)
+                elif 0 <= (other := index - 1 if action == "up" else index + 1) < len(ids):
+                    ids[index], ids[other] = ids[other], ids[index]
+                with store.transaction():
+                    store.db.execute("UPDATE bank_offers SET featured=0 WHERE product_id=?", (current,))
+                    store.db.executemany("UPDATE bank_offers SET featured=? WHERE product_id=?",
+                                         [(position, product_id) for position, product_id in enumerate(ids, 1)])
+            else:
+                self.bot_config_page(None, "featured", error="Thao tác chưa hợp lệ.", code=400, query=query)
+                return
+        self.redirect("/bot-config?" + urlencode({"tab": "featured"} | {key: value[0] for key, value in query.items()}))
 
     def save_product(self, reference, action, fields):
         with closing(ShopStore(self.database)) as store:
@@ -855,11 +899,13 @@ class Handler(BaseHTTPRequestHandler):
                         store.db.execute("DELETE FROM bank_offers WHERE product_id=?", (product.product_id,))
                     location = "/?saved=deleted"
                 elif action is None:
-                    featured = fields.get("featured") == ["1"]
+                    featured = None  # chosen in Cấu hình bot › Sản phẩm nổi bật
                     if row:
                         name, price = parse_name(fields.get("name", [""])[0]), parse_price(fields.get("price", [""])[0])
+                        details = parse_details(fields)
                         with store.db:
                             store.db.execute("UPDATE products SET name=?, price=? WHERE sku=?", (name, price, row["sku"]))
+                        store.set_details(row["sku"], *details)
                         orders.save_offer(product.product_id, price, None, featured)
                     else:
                         cap = fields.get("limit", [""])[0].strip()

@@ -188,9 +188,10 @@ class AdminToolsTests(TestCase):
         self.assertEqual(self.request("/notifications", {})[0], 303)
         self.assertNotIn("thông báo chưa xem", self.page("/notifications"))
 
-        form = {"limit": "", "featured": "1", "sale_price": "55.000"}
+        form = {"limit": "", "sale_price": "55.000"}
         self.assertEqual(self.request(f"/products/{reference}", form | {"sale_price": "5"})[0], 400)
         self.assertEqual(self.request(f"/products/{reference}", form)[0], 303)
+        self.assertEqual(self.request("/bot-config/featured", {"action": "add", "product": reference})[0], 303)
         self.assertEqual((self.orders.featured(), self.orders.offer("gpt1")["sale_price"]), (["gpt1"], 55_000))
         listing = self.page("/?brand=Kh%C3%A1c")
         self.assertIn("Tất cả<span class='chip-count'>1</span>", listing)
@@ -199,8 +200,10 @@ class AdminToolsTests(TestCase):
         self.catalog.save([SupplierProduct("gpt1", "Gói GPT", "account", "45000", "VND", None, "")])
         self.assertIn("<span class='number'>∞</span>", self.page("/"))  # the source reports no stock limit
         self.assertEqual(self.request(f"/products/{reference}", {"limit": "2", "sale_price": ""})[0], 303)
-        self.assertEqual(self.orders.featured(), [])
+        self.assertEqual(self.orders.featured(), ["gpt1"])  # editing a product keeps it featured
         self.assertIsNone(self.orders.offer("gpt1")["sale_price"])
+        self.assertEqual(self.request("/bot-config/featured", {"action": "remove", "product": reference})[0], 303)
+        self.assertEqual((self.orders.featured(), self.orders.offer("gpt1")["stock_limit"]), ([], 2))
         self.assertEqual(self.request("/products/" + "0" * 24)[0], 404)
 
         self.paid_order()
@@ -218,21 +221,36 @@ class AdminToolsTests(TestCase):
 
     def test_own_stock_products_can_be_added_restocked_and_removed(self):
         self.assertIn("Thêm sản phẩm", self.page("/"))
-        bad = {"name": "Netflix", "price": "abc", "items": ""}
-        self.assertEqual(self.request("/products/new", bad)[0], 400)
-        status, headers, _ = self.request("/products/new", {"name": "Netflix 1 tháng", "price": "30000",
+        self.assertIn("<option>Canva</option>", self.page("/products/new"))
+        bad = {"name": "Netflix <1>", "price": "30000", "category": "Không có", "items": ""}
+        status, _, body = self.request("/products/new", bad)
+        self.assertEqual(status, 400)
+        self.assertIn("Danh mục chưa hợp lệ.", body.decode())
+        self.assertIn("value='Netflix &lt;1&gt;'", body.decode())  # the form keeps what was typed
+        status, headers, _ = self.request("/products/new", {"name": "Netflix 1 tháng", "price": "30000", "category": "Canva",
+                                                            "description": "Dùng riêng", "guide": "Đổi mật khẩu\r\nngay",
                                                             "items": "acc1|pw\r\nacc1|pw\r\nacc2|pw"})
         self.assertEqual(status, 303)
         path = headers["Location"].split("?")[0]
         sku = self.store.products(include_hidden=True, limit=-1)[0]["sku"]
         self.assertEqual(path, f"/products/{source_ref(OWN_PREFIX + sku)}")
         self.assertEqual(self.store.product(sku)["stock"], 2)  # the repeated line is stored once
+        row = self.store.product(sku)
+        self.assertEqual((row["category"], row["description"], row["guide"]), ("Canva", "Dùng riêng", "Đổi mật khẩu\nngay"))
         listing = self.page("/")
         self.assertIn("Hàng của shop", listing)
+        self.assertIn("Canva<span class='chip-count'>1</span>", listing)  # listed under the chosen category
+        detail = self.page(path)
+        self.assertIn("<option selected>Canva</option>", detail)
+        self.assertIn(">Dùng riêng</textarea>", detail)
+        self.assertIn(">Đổi mật khẩu\nngay</textarea>", detail)
         self.assertIn(f"href='{path}#add-stock'>Thêm TK", listing)
         self.assertEqual(self.request(path + "/stock", {"items": "acc3|pw"})[0], 303)
-        self.assertEqual(self.request(path, {"name": "Netflix Premium", "price": "35000", "featured": "1"})[0], 303)
+        self.assertEqual(self.request(path, {"name": "Netflix Premium", "price": "35000"})[0], 303)
         self.assertEqual((self.store.product(sku)["name"], self.store.product(sku)["price"]), ("Netflix Premium", 35_000))
+        self.assertEqual(self.request("/bot-config/featured", {"action": "add", "product": path.split("/")[-1]})[0], 303)
+        self.assertEqual((self.store.product(sku)["category"], self.store.product(sku)["guide"]), (None, ""))
+        self.assertIn("Netflix<span class='chip-count'>1</span>", self.page("/"))  # back to the brand in its name
         self.assertEqual(self.orders.featured(), [OWN_PREFIX + sku])
         self.assertEqual(self.request(path + "/visibility", {"action": "hide", "back": "product"})[0], 303)
         self.assertFalse(self.store.product(sku)["active"])
@@ -245,6 +263,32 @@ class AdminToolsTests(TestCase):
         self.assertEqual(self.request(path + "/delete", {})[0], 303)
         self.assertIsNone(self.store.product(sku))
         self.assertEqual(self.request(path)[0], 404)
+
+    def test_featured_products_are_picked_ordered_and_previewed(self):
+        self.store.upsert_product("netflix", "Netflix 1 tháng", 30_000)
+        self.store.add_stock("netflix", ["acc1|pw1"])
+        own, gpt = source_ref(OWN_PREFIX + "netflix"), source_ref("gpt1")
+        page = self.page("/bot-config?tab=featured")
+        self.assertIn("Chưa có sản phẩm nổi bật", page)
+        self.assertIn("<b>Netflix</b>", page)  # the preview shows the brands the bot lists
+        choices = self.page("/bot-config?tab=featured&view=add&q=netflix")
+        self.assertIn("Netflix 1 tháng", choices)
+        self.assertNotIn("Gói GPT", choices)
+        for reference in (gpt, own):
+            status, headers, _ = self.request("/bot-config/featured", {"action": "add", "product": reference,
+                                                                       "back": "view=add&q=netflix"})
+            self.assertEqual((status, headers["Location"]), (303, "/bot-config?tab=featured&view=add&q=netflix"))
+        self.assertEqual(self.orders.featured(), ["gpt1", OWN_PREFIX + "netflix"])
+        self.assertEqual(self.request("/bot-config/featured", {"action": "up", "product": own})[0], 303)
+        self.assertEqual(self.orders.featured(), [OWN_PREFIX + "netflix", "gpt1"])
+        page = self.page("/bot-config?tab=featured")
+        self.assertIn("<b>Netflix 1 tháng | 30k | 📦 1</b>", page)  # featured buttons as the bot shows them
+        self.assertLess(page.index("Netflix 1 tháng | 30k"), page.index("Gói GPT | 40k"))
+        self.assertEqual(self.request("/bot-config/featured", {"action": "down", "product": own})[0], 303)
+        self.assertEqual(self.request("/bot-config/featured", {"action": "remove", "product": gpt})[0], 303)
+        self.assertEqual(self.orders.featured(), [OWN_PREFIX + "netflix"])
+        self.assertEqual(self.request("/bot-config/featured", {"action": "add", "product": "0" * 24})[0], 404)
+        self.assertEqual(self.request("/bot-config/featured", {"action": "up", "product": gpt})[0], 400)
 
     def test_settings_notifications_and_password(self):
         settings = self.page("/settings")

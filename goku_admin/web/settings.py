@@ -70,7 +70,8 @@ chuyển khoản theo mã đơn, đơn chưa trả sau 5 phút sẽ tự hủy.<
 giá và tồn kho, mua hàng tự động khi khách thanh toán.</li>
 <li><strong>Nạp USDT (tùy chọn).</strong> Ở tab <a href='/bot-config?tab=binance'>Binance</a>, dùng API key chỉ đọc,
 Binance Pay ID và tỷ giá VND cho 1 USDT.</li>
-<li><strong>Bày bán.</strong> Vào <a href='/'>Sản phẩm</a> để đặt giá bot, ẩn gói, đánh dấu Nổi bật, hoặc
-<a href='/products/new'>Thêm sản phẩm</a> và Thêm TK để bán tài khoản bạn tự nhập kho.</li>
+<li><strong>Bày bán.</strong> Vào <a href='/'>Sản phẩm</a> để đặt giá bot, ẩn gói, hoặc
+<a href='/products/new'>Thêm sản phẩm</a> và Thêm TK để bán tài khoản bạn tự nhập kho. Chọn gói hiện ngay dưới các
+thương hiệu ở tab <a href='/bot-config?tab=featured'>Sản phẩm nổi bật</a>.</li>
 <li><strong>Mời khách.</strong> Gửi liên kết <code>https://t.me/&lt;username bot&gt;</code> ở tab Cấu hình Telegram cho khách bấm Start.</li>
 </ol>""")

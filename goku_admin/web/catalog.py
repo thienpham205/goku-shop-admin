@@ -9,7 +9,7 @@ import re
 from urllib.parse import parse_qs, urlencode
 import zlib
 
-from app.bot.navigation import BRANDS, product_brand, search_text
+from app.bot.navigation import BRAND_KEYS, BRANDS, product_brand, search_text
 from app.services.payments.sepay_orders import shop_price
 from app.services.supplier import OWN_PREFIX, SupplierCatalog, SupplierProduct, format_stock, sale_cost, source_ref
 
@@ -19,9 +19,9 @@ PRODUCT_PATH = re.compile(r"/products/([0-9a-f]{24})(?:/(visibility|stock|items|
 
 
 MAX_PRICE = 1_000_000_000
+MAX_DESCRIPTION, MAX_GUIDE = 1_000, 3_000  # the guide goes out as one Telegram message (4096 characters)
 # Inline SVG logos by brand key (Lobe Icons, Simple Icons, theSVG, SVG Logos, MDI); inline because the CSP allows no images.
 BRAND_ICONS = json.loads(Path(__file__).with_name("brand_icons.json").read_text(encoding="utf-8"))
-BRAND_KEYS = {label: key for key, label in BRANDS.items()}
 
 
 def brand_mark(label):
@@ -48,6 +48,11 @@ def own_products(store):
     products = [SupplierProduct(OWN_PREFIX + row["sku"], row["name"], "account", str(row["price"]), "VND", row["stock"], "")
                 for row in rows]
     return products, {OWN_PREFIX + row["sku"]: row for row in rows}
+
+
+def brand_label(product, row=None):
+    """The category the bot lists a product under: the one chosen for the shop's own stock, else guessed from the name."""
+    return row["category"] if row and row["category"] in BRAND_KEYS else BRANDS[product_brand(product.name)]
 
 
 def find_product(reference, products):
@@ -83,12 +88,12 @@ def products_page(products, own, orders, query, *, rate=None, summary="", messag
     offers = orders.offers()
     brands = {}
     for product in products:
-        name = BRANDS[product_brand(product.name)]
+        name = brand_label(product, own.get(product.product_id))
         brands[name] = brands.get(name, 0) + 1
     back = urlencode({key: value for key, value in (("q", term), ("brand", brand)) if value})
     rows = []
     for product in products:
-        name = BRANDS[product_brand(product.name)]
+        name = brand_label(product, own.get(product.product_id))
         if (brand and name != brand) or (normalized and normalized not in search_text(product.name + " " + name)):
             continue
         offer = offers.get(product.product_id)
@@ -135,22 +140,43 @@ def products_page(products, own, orders, query, *, rate=None, summary="", messag
     rate_note = f"Giá USDT theo tỷ giá {vnd(rate)}/USDT." if rate else "Đặt tỷ giá USDT trong Cấu hình bot › Binance để xem giá USDT."
     body = (f"<nav class='related-tabs brand-chips' aria-label='Thương hiệu'>{chips}</nav>"
             f"<p class='context'><strong>{len(rows)} sản phẩm</strong> · Giá bot là giá khách trả; để trống khi sửa để bán theo "
-            f"giá nguồn. Gói Nổi bật hiện ở mục 🔥 đầu danh mục trong bot. {rate_note}</p>"
+            "giá nguồn. Chọn và sắp xếp gói Nổi bật trong <a href='/bot-config?tab=featured'>Cấu hình bot › Sản phẩm nổi bật</a>. "
+            f"{rate_note}</p>"
             + table_html(("#", "Tên sản phẩm", "Giá bot", "Giá USDT", "Chưa bán", "Hành động"), rows,
                          empty="Không có sản phẩm phù hợp.", kind="products"))
     return (page_heading("Sản phẩm", "Gói từ nguồn hàng và hàng tự nhập của bạn, bán trực tiếp trong bot.")
             + message + summary + management_panel("Sản phẩm và tồn kho", body, controls=filters))
 
 
-def new_product_page(*, error="", name="", price=""):
+def category_input(category=""):
+    options = "".join(f"<option{' selected' if label == category else ''}>{escape(label)}</option>"
+                      for label in sorted(BRANDS.values(), key=str.casefold))
+    return ("<label>Danh mục <select name='category'><option value=''>Tự nhận theo tên sản phẩm</option>"
+            f"{options}</select><small>Bot xếp sản phẩm vào mục thương hiệu này và dùng emoji của mục đó.</small></label>")
+
+
+def text_inputs(description="", guide=""):
+    return (f"<label>Mô tả sản phẩm <textarea name='description' rows='4' maxlength='{MAX_DESCRIPTION}' "
+            f"placeholder='Ví dụ: Tài khoản dùng riêng, bảo hành 30 ngày'>{escape(description)}"
+            "</textarea><small>Hiện trong trang chi tiết sản phẩm trên bot.</small></label>"
+            f"<label>Hướng dẫn sử dụng <textarea name='guide' rows='4' maxlength='{MAX_GUIDE}' "
+            f"placeholder='Ví dụ: Đăng nhập trên web, không đổi mật khẩu'>{escape(guide)}</textarea>"
+            "<small>Bot gửi cho khách ngay sau tài khoản đã mua.</small></label>")
+
+
+def new_product_page(*, error="", form=None):
+    value = {key: (form or {}).get(key, [""])[0] for key in ("name", "price", "category", "description", "guide", "items")}
     form = ("<form class='config-form' method='post' action='/products/new'>"
             f"<input type='hidden' name='csrf' value='{FORM_TOKEN}'>"
-            f"<label>Tên sản phẩm <input name='name' maxlength='120' required value='{escape(name)}' "
-            "placeholder='Ví dụ: Netflix Premium 1 tháng'><small>Bot xếp sản phẩm vào thương hiệu theo tên.</small></label>"
-            f"<label>Giá bán (VND) <input name='price' inputmode='numeric' maxlength='13' required value='{escape(price)}' "
-            "placeholder='Ví dụ: 50000'></label>"
+            f"<label>Tên sản phẩm <input name='name' maxlength='120' required value='{escape(value['name'])}' "
+            "placeholder='Ví dụ: Netflix Premium 1 tháng'></label>" + category_input(value["category"]) +
+            f"<label>Giá bán (VND) <input name='price' inputmode='numeric' maxlength='13' required "
+            f"value='{escape(value['price'])}' placeholder='Ví dụ: 50000'></label>"
+            "<label>Loại sản phẩm <input value='Tài khoản cấp sẵn' disabled></label>"
+            + text_inputs(value["description"], value["guide"]) +
             "<label>Tài khoản ban đầu (tùy chọn) <textarea name='items' rows='6' placeholder='Mỗi dòng một tài khoản, "
-            "ví dụ email|mật khẩu'></textarea><small>Bot giao lần lượt từng dòng cho khách sau khi thanh toán.</small></label>"
+            f"ví dụ email|mật khẩu'>{escape(value['items'])}</textarea>"
+            "<small>Bot giao lần lượt từng dòng cho khách sau khi thanh toán.</small></label>"
             "<div class='adjustment-buttons'><button>Thêm sản phẩm</button>"
             "<a class='outline-button' href='/'>Quay lại</a></div></form>")
     notice = f"<p class='notice notice-error' role='alert'>{escape(error)}</p>" if error else ""
@@ -166,17 +192,21 @@ def product_page(product, offer, own_row, orders, *, saved="", error="", rate=No
     reference = source_ref(product.product_id)
     price = shop_price(product, offer)
     hidden = not own_row["active"] if own_row else bool(offer and offer["stock_limit"] == 0)
-    name = BRANDS[product_brand(product.name)]
+    name = brand_label(product, own_row)
     fields = [("Nguồn", "Hàng của shop" if own_row else "Nguồn hàng"), ("Thương hiệu", escape(name))]
     if not own_row:
         fields.append(("Giá nguồn", escape(product.price_label())))
     fields += [("Giá bot", vnd(price) if price is not None else "Chưa hỗ trợ giao tự động"),
                ("Giá USDT", usdt(price, rate)),
                ("Chưa bán", format_stock(orders.remaining(product, offer))),
-               ("Trạng thái", "Đang ẩn khỏi bot" if hidden else "Đang bán")]
+               ("Trạng thái", "Đang ẩn khỏi bot" if hidden else "Đang bán"),
+               ("Nổi bật", ("Có" if offer and offer["featured"] else "Không")
+                + " · <a href='/bot-config?tab=featured'>Sửa trong Cấu hình bot</a>")]
     if own_row:
         edit = (f"<label>Tên sản phẩm <input name='name' maxlength='120' required value='{escape(own_row['name'])}'></label>"
-                f"<label>Giá bán (VND) <input name='price' inputmode='numeric' maxlength='13' required value='{own_row['price']}'></label>")
+                + category_input(own_row["category"] or "") +
+                f"<label>Giá bán (VND) <input name='price' inputmode='numeric' maxlength='13' required value='{own_row['price']}'></label>"
+                + text_inputs(own_row["description"], own_row["guide"]))
     else:
         current = offer["sale_price"] if offer and offer["sale_price"] else ""
         cap = offer["stock_limit"] if offer and offer["stock_limit"] is not None else ""
@@ -186,10 +216,8 @@ def product_page(product, offer, own_row, orders, *, saved="", error="", rate=No
                 "<small>Khách trả giá này; cửa hàng vẫn mua ở nguồn theo giá nguồn. Để trống để bán theo giá nguồn.</small></label>"
                 f"<label>Giới hạn bán <input type='number' min='0' max='100000' name='limit' value='{cap}' placeholder='Theo kho'>"
                 "<small>Để trống để bán theo tồn nguồn hàng, nhập 0 để ẩn gói.</small></label>")
-    featured = " checked" if offer and offer["featured"] else ""
     form = (f"<form class='config-form' method='post' action='/products/{reference}'>"
             f"<input type='hidden' name='csrf' value='{FORM_TOKEN}'>{edit}"
-            f"<label class='config-checkbox'><input type='checkbox' name='featured' value='1'{featured}> Nổi bật trong bot</label>"
             "<div class='adjustment-buttons'><button>Lưu</button>"
             f"<a class='outline-button' href='/products/{reference}'>Tải lại</a></div></form>")
     sections = (f"<section class='panel'>{details_html(fields)}<div class='related-tabs'>"
@@ -248,6 +276,17 @@ def parse_name(value):
     if not 1 <= len(value) <= 120 or not value.isprintable():
         raise ValueError("Tên sản phẩm cần từ 1 đến 120 ký tự trên một dòng.")
     return value
+
+
+def parse_details(fields):
+    """Category label (empty for the name's brand), description and usage guide from a product form."""
+    category, description, guide = (fields.get(key, [""])[0].replace("\r\n", "\n").strip()
+                                     for key in ("category", "description", "guide"))
+    if category and category not in BRAND_KEYS:
+        raise ValueError("Danh mục chưa hợp lệ.")
+    if len(description) > MAX_DESCRIPTION or len(guide) > MAX_GUIDE:
+        raise ValueError(f"Mô tả tối đa {MAX_DESCRIPTION} ký tự, hướng dẫn tối đa {MAX_GUIDE} ký tự.")
+    return category, description, guide
 
 
 def parse_items(value, *, optional=False):

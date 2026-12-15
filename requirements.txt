@@ -1,1 +1,1 @@
-goku-shop-core @ git+https://github.com/thienpham205/goku-shop-bot.git@5f9367e79d128d80852f6fd6faaf20590ff0762f
+goku-shop-core @ git+https://github.com/thienpham205/goku-shop-bot.git@fe74842da8564f89e22dc6a79902ee9bfb46c24f

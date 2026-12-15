@@ -31,8 +31,8 @@ Có thể nhập cấu hình bot từ tệp riêng với `python -m goku_admin.t
 
 Để dùng web từ ngoài VPS, đặt `PUBLIC_WEB_ORIGIN` thành URL HTTPS và cấu hình reverse proxy đến `127.0.0.1:4195` theo [mẫu Caddy](deploy/goku-shop-public.Caddyfile). Quản trị viên và chủ cửa hàng đăng nhập chung tại địa chỉ này. Tài khoản quản trị vào trang quản trị, còn tài khoản chủ cửa hàng chỉ thấy bot của mình. Cổng `4194` vẫn dùng được qua đường hầm SSH.
 
-- **Cấu hình bot** gồm Telegram, SePay/QR, Binance, nguồn hàng và Hướng dẫn nhanh dựng bot.
-- **Sản phẩm** lọc theo thương hiệu bằng các nút kèm số lượng, tìm theo tên, xem giá bot, giá USDT (theo `BINANCE_USDT_VND_RATE`) và số còn bán được. Sửa từng gói để đặt giá bot riêng (khách trả giá này, cửa hàng vẫn mua ở nguồn theo giá nguồn), giới hạn bán và Nổi bật (mục 🔥 đầu danh mục bot), hoặc Ẩn/Hiện gói khỏi bot. **Thêm sản phẩm** tạo hàng tự nhập: nhập tài khoản mỗi dòng một cái (Thêm TK), bot bán qua chuyển khoản hoặc ví và tự giao lần lượt từng tài khoản.
+- **Cấu hình bot** gồm Telegram, SePay/QR, Binance, nguồn hàng, **Sản phẩm nổi bật** (thêm gói, sắp xếp bằng ↑ ↓, bỏ ra, kèm bản xem trước menu danh mục trên bot: lưới thương hiệu rồi tới từng gói nổi bật) và Hướng dẫn nhanh dựng bot.
+- **Sản phẩm** lọc theo thương hiệu bằng các nút kèm số lượng, tìm theo tên, xem giá bot, giá USDT (theo `BINANCE_USDT_VND_RATE`) và số còn bán được. Sửa từng gói để đặt giá bot riêng (khách trả giá này, cửa hàng vẫn mua ở nguồn theo giá nguồn), giới hạn bán, hoặc Ẩn/Hiện gói khỏi bot. **Thêm sản phẩm** tạo hàng tự nhập với danh mục, mô tả và hướng dẫn sử dụng: nhập tài khoản mỗi dòng một cái (Thêm TK), bot bán qua chuyển khoản hoặc ví và tự giao lần lượt từng tài khoản.
 - **Đơn hàng** có tab Tất cả đơn hàng, Đơn hàng chờ (đã thu tiền nhưng chưa giao hoặc cần đối soát) và Đơn bảo hành, lọc theo trạng thái, giới hạn số dòng và tải CSV. Mở mã đơn để xem bàn giao hoặc hủy đơn chưa giao: bot hoàn tiền đã thu vào ví khách, đơn chưa trả tiền chuyển sang hết hạn. Đơn đang giao không hủy được. Đơn bảo hành hiện tài khoản đã giao, ghi chú và ảnh lỗi của khách, và gửi trả lời cho khách.
 - **Người truy cập bot** cộng hoặc trừ ví theo VND, USDT hoặc CNY. Ví bot lưu bằng VND nên USDT và CNY được quy đổi theo tỷ giá, mặc định lấy `BINANCE_USDT_VND_RATE`, và cần xác nhận trước khi ghi. Có thêm Top người mua, Danh sách chặn (bot bỏ qua khách bị chặn) và xuất JSON.
 - **Doanh thu** vẽ biểu đồ doanh thu, lợi nhuận hoặc số đơn theo ngày trong tháng hoặc theo tháng trong năm, chỉ tính đơn đã nhận tiền và chưa hoàn ví.
@@ -59,6 +59,7 @@ goku_admin/            mã nguồn web quản trị
     accounts.py        trang Người dùng của tài khoản quản trị
     layout.py          khung trang, menu, bảng và định dạng dùng chung
     catalog.py         trang Sản phẩm
+    featured.py        tab Sản phẩm nổi bật trong Cấu hình bot
     orders.py          trang Đơn hàng
     wallet.py          trang Người truy cập bot và điều chỉnh ví
     revenue.py         trang Doanh thu

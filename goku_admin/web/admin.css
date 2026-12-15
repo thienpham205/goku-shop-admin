@@ -236,6 +236,26 @@ td small { display: block; padding-top: 3px; }
 .brand-chips svg, .brand-letter { flex: none; width: 18px; height: 18px; }
 .brand-letter { display: inline-grid; place-items: center; border-radius: 5px; color: #fff; font-size: .7rem; font-weight: 800; }
 .brand-chips .chip-count { border: 0; border-radius: 999px; background: #0000000f; color: var(--muted); font-weight: 700; line-height: 20px; }
+/* Featured products: bot menu preview and the ordered list */
+.featured-layout { display: grid; grid-template-columns: minmax(280px, 420px) minmax(0, 1fr); gap: 24px; align-items: start; }
+.featured-layout .order-shortcuts { margin-bottom: 14px; }
+.bot-keyboard { display: grid; gap: 4px; padding: 8px; border-radius: 12px; background: #0e1621; }
+.bot-brands { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.bot-picks { display: grid; gap: 4px; }
+.bot-keyboard > div > span { display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; min-height: 34px; padding: 4px 6px; border-radius: 7px; background: #1e2c3a; color: #fff; font-size: .74rem; }
+.bot-keyboard b { overflow: hidden; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
+.bot-keyboard svg, .bot-keyboard .brand-letter { flex: none; width: 16px; height: 16px; }
+.bot-keyboard svg { padding: 1px; border-radius: 4px; background: #fff; color: #000; }
+.pick-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.pick-list li { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 2px solid var(--line); background: var(--surface); }
+.pick-list li > span:not(.pick-index, .brand-letter) { display: grid; flex: 1; min-width: 0; font-weight: 700; overflow-wrap: anywhere; }
+.pick-list li > svg, .pick-list .brand-letter { flex: none; width: 20px; height: 20px; }
+.pick-list small { color: var(--muted); font-weight: 600; }
+.pick-list .status { justify-self: start; margin-top: 4px; }
+.pick-index { min-width: 26px; padding: 2px 6px; border: 2px solid var(--line); font-weight: 800; text-align: center; }
+.pick-actions { display: flex; gap: 6px; }
+.pick-list button { min-height: 34px; padding: 4px 10px; }
+@media (max-width: 960px) { .featured-layout { grid-template-columns: 1fr; } }
 .guide { display: grid; gap: 12px; margin: 0; padding-left: 22px; line-height: 1.6; }
 .table-orders th:nth-child(2) { width: 20%; }
 .table-orders th:last-child { min-width: 130px; }
@@ -315,7 +335,7 @@ form:has(select[name="currency"] option[value="cny"]:checked) .rate-cny { displa
 .config-form { display: grid; gap: 16px; max-width: 820px; }
 .config-form label:not(.config-checkbox) { display: grid; gap: 6px; font-size: .78rem; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; }
 .config-form label small { font-weight: 600; letter-spacing: 0; text-transform: none; }
-.config-form input:not([type="checkbox"]), .config-form textarea { width: 100%; text-transform: none; letter-spacing: 0; }
+.config-form input:not([type="checkbox"]), .config-form textarea, .config-form select { width: 100%; text-transform: none; letter-spacing: 0; }
 .config-form textarea { resize: vertical; }
 .config-checkbox { display: flex; align-items: center; gap: 10px; font-weight: 700; }
 .config-checkbox small { display: block; font-weight: 600; }

@@ -48,8 +48,9 @@ CONFIG_TABS = {
         ("NOTIFY_SOLDOUT", "Sản phẩm hết hàng", "checkbox", 1),
     )),
 }
-# The tabs of the bot configuration page; the guide has no settings.
-BOT_CONFIG_TABS = {key: CONFIG_TABS[key][0] for key in ("telegram", "sepay", "binance", "supplier")} | {"guide": "Hướng dẫn nhanh"}
+# The tabs of the bot configuration page; featured products and the guide are not .env settings.
+BOT_CONFIG_TABS = ({key: CONFIG_TABS[key][0] for key in ("telegram", "sepay", "binance", "supplier")}
+                   | {"featured": "Sản phẩm nổi bật", "guide": "Hướng dẫn nhanh"})
 # Switches the bot treats as on while the .env does not mention them.
 DEFAULT_ON = frozenset({"CATALOG_BRAND_LOGOS", "NOTIFY_ORDERS", "NOTIFY_WARRANTY", "NOTIFY_SOLDOUT"})
 BOT_DATABASE = re.compile(r"shop-(?:test-)?([1-9][0-9]*)\.sqlite3")
