@@ -3,8 +3,11 @@
 from contextlib import closing
 from decimal import Decimal
 from html import escape
+import json
+from pathlib import Path
 import re
 from urllib.parse import parse_qs, urlencode
+import zlib
 
 from app.bot.navigation import BRANDS, product_brand, search_text
 from app.services.payments.sepay_orders import shop_price
@@ -16,6 +19,18 @@ PRODUCT_PATH = re.compile(r"/products/([0-9a-f]{24})(?:/(visibility|stock|items|
 
 
 MAX_PRICE = 1_000_000_000
+# Inline SVG logos by brand key (Lobe Icons, Simple Icons, theSVG, SVG Logos, MDI); inline because the CSP allows no images.
+BRAND_ICONS = json.loads(Path(__file__).with_name("brand_icons.json").read_text(encoding="utf-8"))
+BRAND_KEYS = {label: key for key, label in BRANDS.items()}
+
+
+def brand_mark(label):
+    """The brand's logo, or its first letter on a colour picked from the brand key."""
+    key = BRAND_KEYS.get(label, label)
+    if key in BRAND_ICONS:
+        return BRAND_ICONS[key]
+    return (f"<span class='brand-letter' style='background:hsl({zlib.crc32(key.encode()) % 360} 60% 40%)' "
+            f"aria-hidden='true'>{escape(label[:1].upper())}</span>")
 
 
 def open_catalog(database):
@@ -107,9 +122,12 @@ def products_page(products, own, orders, query, *, rate=None, summary="", messag
     def chip(label, value, count):
         url = escape(urlencode({key: item for key, item in (("q", term), ("brand", value)) if item}))
         current = " aria-current=true" if value == brand else ""
-        return f"<a class='outline-button' href='/?{url}'{current}>{escape(label)}<span class='chip-count'>{count}</span></a>"
+        mark = brand_mark(label) if value else icon("grid")
+        return (f"<a class='outline-button' href='/?{url}'{current}>{mark}{escape(label)}"
+                f"<span class='chip-count'>{count}</span></a>")
 
-    chips = chip("Tất cả", "", len(products)) + "".join(chip(name, name, count) for name, count in sorted(brands.items()))
+    chips = chip("Tất cả", "", len(products)) + "".join(
+        chip(name, name, count) for name, count in sorted(brands.items(), key=lambda item: item[0].casefold()))
     filters = (f"<form class='filters'><label class='search'>{icon('search')}<input name='q' aria-label='Tìm sản phẩm' "
                f"value='{escape(term)}' placeholder='Tìm sản phẩm…'></label><input type='hidden' name='brand' value='{escape(brand)}'>"
                "<button>Tìm</button><a class='outline-button' href='/'>Làm mới</a>"

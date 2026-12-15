@@ -19,6 +19,7 @@ from goku_admin.tenant_import import import_shop
 from goku_admin.tenant_worker import Supervisor
 from goku_admin.tenants import TenantBots
 from goku_admin.web import server as web
+from goku_admin.web.catalog import BRAND_ICONS, BRAND_KEYS, brand_mark
 from goku_admin.web.layout import NAVIGATION
 
 
@@ -303,6 +304,14 @@ class AdminWebTests(TestCase):
                 finally:
                     server.shutdown()
                     worker.join()
+
+    def test_brand_chips_show_a_logo_or_the_first_letter(self):
+        self.assertLessEqual(set(BRAND_ICONS), set(BRAND_KEYS.values()))
+        for markup in BRAND_ICONS.values():  # inline in the page, so nothing that runs or loads
+            self.assertTrue(markup.startswith("<svg "))
+            self.assertNotRegex(markup.lower(), r"<script|<image|<use|<foreignobject|href|\son\w+=|url\((?!#)")
+        self.assertIn("aria-hidden=\"true\"", brand_mark("Netflix"))
+        self.assertIn("aria-hidden='true'>K</span>", brand_mark("Khác"))
 
     def test_worker_starts_and_stops_only_the_requested_bot(self):
         with TemporaryDirectory() as directory:

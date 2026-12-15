@@ -65,9 +65,12 @@ goku_admin/            mã nguồn web quản trị
     tools.py           trang Đơn bảo hành, Thông báo bot, Thông báo, Tool
     settings.py        trang Cài đặt và Hướng dẫn nhanh
     admin.css          giao diện
+    brand_icons.json   logo thương hiệu cho bộ lọc Sản phẩm (SVG nhúng thẳng vào trang)
 tests/                 kiểm thử
 deploy/                mẫu Caddy và dịch vụ systemd
 ```
+
+Logo trong `brand_icons.json` lấy từ Lobe Icons (MIT), Simple Icons (CC0), theSVG (MIT), SVG Logos (CC0) và Material Design Icons (Apache-2.0); tên và logo thuộc về chủ thương hiệu. Thương hiệu chưa có logo hiện chữ cái đầu trên nền màu.
 
 `.env`, `.env.admin-login` và `data/` vẫn nằm ở thư mục gốc dự án. Đường dẫn tương đối trong `.env` được tính từ thư mục gốc.
 

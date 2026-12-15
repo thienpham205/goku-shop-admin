@@ -229,7 +229,13 @@ td small { display: block; padding-top: 3px; }
 .table-products th:nth-child(2) { width: 38%; }
 .table-stock code { overflow-wrap: anywhere; }
 .brand-chips { margin-bottom: 14px; }
-.brand-chips .outline-button { min-height: 34px; padding: 4px 10px; text-transform: none; letter-spacing: 0; }
+.brand-chips { gap: 8px; }
+.brand-chips .outline-button { min-height: 34px; gap: 7px; padding: 4px 6px 4px 9px; border-width: 2px; border-radius: 999px; font-size: .84rem; font-weight: 700; text-transform: none; letter-spacing: 0; }
+.brand-chips .outline-button:hover { background: #f1f1f1; color: var(--ink); }
+.brand-chips a[aria-current] { background: var(--cta); box-shadow: var(--shadow-sm); }
+.brand-chips svg, .brand-letter { flex: none; width: 18px; height: 18px; }
+.brand-letter { display: inline-grid; place-items: center; border-radius: 5px; color: #fff; font-size: .7rem; font-weight: 800; }
+.brand-chips .chip-count { border: 0; border-radius: 999px; background: #0000000f; color: var(--muted); font-weight: 700; line-height: 20px; }
 .guide { display: grid; gap: 12px; margin: 0; padding-left: 22px; line-height: 1.6; }
 .table-orders th:nth-child(2) { width: 20%; }
 .table-orders th:last-child { min-width: 130px; }
