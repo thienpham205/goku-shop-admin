@@ -9,10 +9,13 @@ import re
 from urllib.parse import urlencode
 from urllib.request import build_opener
 
-from app.services.supplier import NoRedirect
+from app.bot.navigation import search_text
+from app.services.supplier import NoRedirect, sale_cost, source_ref
 
 from .layout import (FORM_TOKEN, customer_html, date_label, management_panel, metric, metric_strip, page_heading,
                      status_html, table_html, vnd)
+from .catalog import usdt, visibility_form
+from .orders import order_tabs
 from .revenue import REVENUE_STATES
 
 WARRANTY_PATH = re.compile(r"/warranty/(WRM[0-9A-F]{12})(/photo)?")
@@ -53,7 +56,7 @@ def warranty_page(store, query, *, error=""):
     state = state if state in {"open", "resolved"} else "open"
     counts = dict(store.db.execute("SELECT state, count(*) FROM warranty_requests GROUP BY state").fetchall())
     rows = store.db.execute("""
-        SELECT w.*, c.display_name, c.username, o.title FROM warranty_requests AS w
+        SELECT w.*, c.display_name, c.username, o.title, o.delivery FROM warranty_requests AS w
         LEFT JOIN bot_customers AS c ON c.user_id=w.buyer LEFT JOIN bank_orders AS o ON o.code=w.order_code
         WHERE w.state=? ORDER BY w.created DESC LIMIT 100
     """, (state,)).fetchall()
@@ -67,9 +70,10 @@ def warranty_page(store, query, *, error=""):
         request = f"<code class='record-code'>{code}</code><small>{date_label(row['created'])}</small>"
         order = (f"<a class='record-link' href='/orders/{escape(row['order_code'])}'><code>{escape(row['order_code'])}</code></a>"
                  f"<small>{escape(row['title'] or '')}</small>")
+        account = f"<pre>{escape(row['delivery'])}</pre>" if row["delivery"] else "—"
         note = f"<p>{escape(row['note'])}</p>"
         if row["photo"]:
-            note += f"<a href='/warranty/{code}/photo' target='_blank' rel='noopener'>Xem ảnh khách gửi</a>"
+            note += f"<a href='/warranty/{code}/photo' target='_blank' rel='noopener'>Xem ảnh lỗi (1)</a>"
         if row["state"] == "open":
             action = (f"<form class='config-form' method='post' action='/warranty/{code}'>"
                       f"<input type='hidden' name='csrf' value='{FORM_TOKEN}'>"
@@ -79,15 +83,16 @@ def warranty_page(store, query, *, error=""):
         else:
             sent = "Đã gửi cho khách" if row["notified"] else "Đang chờ bot gửi"
             action = f"<p>{escape(row['reply'] or '')}</p><small>{sent} · {date_label(row['resolved'])}</small>"
-        cells.append((request, order, customer_html(row, "orders", profile=True), note, action))
+        cells.append((request, order, account, customer_html(row, "orders", profile=True), note, action))
     message = notice(error, True) or notice("Đã gửi trả lời. Bot sẽ chuyển cho khách trong vài giây."
                                             if query.get("saved") == ["1"] else "")
     body = ("<p class='context'>Khách bấm Bảo hành trong bot, chọn đơn đã giao rồi mô tả lỗi (có thể kèm ảnh). "
             "Mỗi đơn chỉ có một yêu cầu mở cùng lúc.</p>"
-            + table_html(("Yêu cầu", "Đơn hàng", "Khách hàng", "Mô tả lỗi", "Xử lý"), cells,
-                         empty="Chưa có yêu cầu bảo hành.", kind="warranty"))
-    return (page_heading("Bảo hành", "Tiếp nhận và trả lời yêu cầu bảo hành của khách.") + message
-            + management_panel("Yêu cầu bảo hành", body,
+            + table_html(("Mã yêu cầu", "Đơn nguồn", "Tài khoản / slot", "Người mua", "Ghi chú người mua", "Hành động"),
+                         cells, empty="Chưa có yêu cầu bảo hành.", kind="warranty"))
+    return (page_heading("Đơn hàng của bạn", "Danh sách đơn hàng được tạo từ bot Telegram của bạn.")
+            + order_tabs(store.db, "warranty") + message
+            + management_panel("Đơn bảo hành", body,
                                controls=f"<nav class='related-tabs' aria-label='Lọc bảo hành'>{tabs}</nav>"))
 
 
@@ -162,26 +167,82 @@ def broadcast_page(store, query, *, error="", text=""):
             + management_panel("Soạn thông báo", form) + management_panel("Lịch sử gửi", history))
 
 
-def notifications_page(catalog):
+def notifications_page(catalog, products, offers):
+    """Changes the source made to products the shop sells, each with a way to look or to stop selling it."""
     events = catalog.events()
     unseen = catalog.unseen()
-    cells = [(date_label(created), status_html(EVENT_LABELS.get(kind, kind), "attention" if not seen else ""),
-              f"<strong>{escape(title)}</strong><small>{escape(product_id)}</small>", escape(detail))
-             for _, created, kind, product_id, title, detail, seen in events]
-    controls = ""
+    current = {product.product_id: product for product in products}
+    cells = []
+    for _, created, kind, product_id, title, detail, seen in events:
+        product = current.get(product_id)
+        if product is None:
+            actions = f"<a class='outline-button' href='/?{escape(urlencode({'q': title}))}'>Tìm sản phẩm</a>"
+        else:
+            offer = offers.get(product_id)
+            actions = f"<a class='outline-button' href='/products/{source_ref(product_id)}'>Xem ngay thay đổi</a>"
+            if sale_cost(product) is not None:
+                hidden = bool(offer and offer["stock_limit"] == 0)
+                actions += visibility_form(product, hidden, "notifications", ("Gỡ treo", "Treo lại"))
+        cells.append((date_label(created), status_html(EVENT_LABELS.get(kind, kind), "attention" if not seen else ""),
+                      f"<strong>{escape(title)}</strong><small>{escape(detail)}</small>",
+                      f"<div class='visitor-row-actions'>{actions}</div>"))
+    controls = "<div class='related-tabs'><a class='outline-button' href='/notifications'>Làm mới</a>"
     if unseen:
-        controls = ("<form method='post' action='/notifications'>"
-                    f"<input type='hidden' name='csrf' value='{FORM_TOKEN}'>"
-                    f"<button class='secondary'>Đánh dấu đã xem ({unseen})</button></form>")
-    body = ("<p class='context'>Ghi lại mỗi lần đồng bộ thấy gói mới, đổi tên, đổi giá, hết hàng, có hàng lại "
-            "hoặc ngừng bán. Lưu trong 30 ngày.</p>"
-            + table_html(("Thời gian", "Loại", "Sản phẩm", "Chi tiết"), cells,
-                         empty="Chưa có biến động nào kể từ lần đồng bộ đầu tiên.", kind="events"))
-    return (page_heading("Biến động nguồn hàng", "Thay đổi giá và tồn kho từ nguồn hàng.")
-            + management_panel("Lịch sử biến động", body, controls=controls))
+        controls += ("<form method='post' action='/notifications'>"
+                     f"<input type='hidden' name='csrf' value='{FORM_TOKEN}'>"
+                     f"<button class='secondary'>Đánh dấu đã đọc tất cả ({unseen})</button></form>")
+    controls += "</div>"
+    body = ("<p class='context'>Các cập nhật từ nguồn hàng với sản phẩm bạn đang bán: gói mới, đổi tên, đổi giá, hết hàng, "
+            "có hàng lại hoặc ngừng bán. Gỡ treo để ẩn gói khỏi bot, Treo lại để bán tiếp. Lưu trong 30 ngày.</p>"
+            + table_html(("Thời gian", "Loại", "Sản phẩm", "Hành động"), cells,
+                         empty="Chưa có thông báo nào kể từ lần đồng bộ đầu tiên.", kind="events"))
+    return (page_heading("Thông báo", "Cập nhật hệ thống liên quan đến sản phẩm bạn đang bán.")
+            + management_panel("Thông báo", body, controls=controls))
 
 
-def assets_page(orders, today, supplier):
+TOOL_TABS = {"": "Tổng tài sản", "refunds": "Refund Finder"}
+
+
+def tool_tabs(active):
+    links = "".join(f"<a class='outline-button' href='/assets{'?tab=' + key if key else ''}'"
+                    f"{' aria-current=true' if key == active else ''}>{label}</a>" for key, label in TOOL_TABS.items())
+    return f"<nav class='related-tabs order-shortcuts' aria-label='Tool'>{links}</nav>"
+
+
+def refunds_page(orders, query):
+    """Money the bot put back into customer wallets, searchable by order, product or customer."""
+    term = query.get("q", [""])[0][:100].strip()
+    orders.db.create_function("shop_search", 1, lambda value: search_text(value or ""), deterministic=True)
+    normalized = search_text(term)
+    rows = orders.db.execute("""
+        SELECT l.reference, l.delta, l.created, l.buyer, o.title, o.state, c.display_name, c.username
+        FROM wallet_ledger AS l LEFT JOIN bank_orders AS o ON o.code=l.reference
+        LEFT JOIN bot_customers AS c ON c.user_id=l.buyer
+        WHERE l.kind='refund' AND (?='' OR instr(shop_search(l.reference), ?) > 0 OR instr(shop_search(o.title), ?) > 0
+              OR instr(shop_search(c.display_name), ?) > 0 OR instr(shop_search(c.username), ?) > 0
+              OR instr(CAST(l.buyer AS TEXT), ?) > 0)
+        ORDER BY l.id DESC LIMIT 200
+    """, (normalized, *[normalized] * 5)).fetchall()
+    total = sum(row["delta"] for row in rows)
+    cells = [(date_label(row["created"]),
+              f"<a class='record-link' href='/orders/{escape(row['reference'])}'><code>{escape(row['reference'])}</code></a>"
+              f"<small>{escape(row['title'] or '')}</small>",
+              customer_html(row, "orders", profile=True), f"<strong class='number'>{vnd(row['delta'])}</strong>")
+             for row in rows]
+    controls = (f"<form class='filters'><input type='hidden' name='tab' value='refunds'><label class='search'>"
+                f"<input name='q' aria-label='Tìm hoàn tiền' value='{escape(term)}' placeholder='Mã đơn, sản phẩm, khách hoặc Telegram ID'>"
+                "</label><button>Tìm</button><a class='outline-button' href='/assets?tab=refunds'>Làm mới</a></form>")
+    summary = metric_strip("Hoàn tiền", metric("Lượt hoàn hiển thị", len(rows), "receipt", "tone-blue"),
+                           metric("Tổng tiền đã hoàn vào ví", vnd(total), "deposit", "tone-gold"))
+    body = ("<p class='context'>Mọi khoản bot hoàn vào ví khách: đơn bị hủy, nguồn hàng từ chối, chuyển khoản sai số tiền "
+            "hoặc trễ hạn. Hiện tối đa 200 khoản gần nhất.</p>"
+            + table_html(("Thời gian", "Đơn hàng", "Khách hàng", "Đã hoàn"), cells,
+                         empty="Không có khoản hoàn tiền phù hợp.", kind="refunds"))
+    return (page_heading("Tool", "Công cụ tra cứu tài sản và hoàn tiền của cửa hàng.") + tool_tabs("refunds")
+            + management_panel("Refund Finder", body, controls=controls, summary=summary))
+
+
+def assets_page(orders, today, supplier, rate=None):
     """supplier is the balance at the source in VND, or an error message when it could not be read."""
     marks = ",".join("?" * len(REVENUE_STATES))
     day = int(datetime(today.year, today.month, today.day, tzinfo=today.tzinfo).timestamp())
@@ -201,7 +262,9 @@ def assets_page(orders, today, supplier):
         metric("Số dư nhập hàng", vnd(supplier) if known else "—", "deposit", "tone-green"),
         metric("Tiền trong ví khách", vnd(wallets), "person", "tone-gold"),
         metric(f"Giá vốn {owed_count} đơn chưa giao", vnd(owed), "clock", "tone-blue"),
-        metric("Tài sản ròng tại nguồn", vnd(supplier - wallets - owed) if known else "—", "chart", "tone-green"))
+        metric("Tài sản ròng tại nguồn", vnd(supplier - wallets - owed) if known else "—", "chart", "tone-green"),
+        metric(f"Quy đổi tham khảo · {vnd(rate)}/USDT" if rate else "Quy đổi USDT · chưa đặt tỷ giá",
+               usdt(supplier - wallets - owed, rate) if known else "—", "deposit", "tone-blue"))
     revenue = metric_strip(
         "Doanh thu",
         metric("Doanh thu hôm nay", vnd(revenue_day), "receipt", "tone-blue"),
@@ -210,5 +273,6 @@ def assets_page(orders, today, supplier):
     body = ("<p class='context'>Tài sản ròng = số dư nhập hàng − tiền khách đang giữ trong ví − giá vốn các đơn đã thu "
             "tiền nhưng chưa giao. Số âm nghĩa là cần nạp thêm tiền nhập hàng.</p>"
             + ("" if known else notice(supplier, True)))
-    return (page_heading("Tài sản", "Tiền tại nguồn hàng, nghĩa vụ với khách và doanh thu.")
-            + management_panel("Tổng quan tài sản", body, summary=summary + revenue))
+    return (page_heading("Tool", "Công cụ tra cứu tài sản và hoàn tiền của cửa hàng.") + tool_tabs("")
+            + management_panel("Tổng tài sản", body, summary=summary + revenue,
+                               controls="<a class='outline-button' href='/assets'>Làm mới dữ liệu</a>"))

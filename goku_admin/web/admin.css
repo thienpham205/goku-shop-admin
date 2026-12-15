@@ -131,6 +131,8 @@ code, pre { font-family: "Cascadia Mono", Consolas, monospace; }
 .icon-bell::after { inset: auto 6px 0; height: 2px; background: currentColor; }
 .icon-safe::before { inset: 2px 0; border: 2px solid currentColor; border-radius: 2px; }
 .icon-safe::after { top: 6px; left: 6px; width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
+.icon-settings::before { top: 2px; left: 0; right: 0; height: 2px; background: currentColor; box-shadow: 0 5px, 0 10px; }
+.icon-settings::after { top: 0; left: 3px; width: 4px; height: 6px; background: currentColor; box-shadow: 6px 5px, 1px 10px; }
 
 /* Page */
 .content { width: 100%; max-width: 1600px; margin: 0 auto; padding: 34px clamp(20px, 3.1vw, 46px) 60px; min-width: 0; }
@@ -223,8 +225,12 @@ td { vertical-align: middle; font-size: .9rem; overflow-wrap: anywhere; }
 tr:last-child td { border-bottom: 0; }
 tbody tr:hover { background: #ffffcc; }
 td small { display: block; padding-top: 3px; }
-.table-products th:first-child { width: 43%; }
-.table-products th:nth-child(4) { width: 190px; }
+.table-products th:first-child { width: 44px; }
+.table-products th:nth-child(2) { width: 38%; }
+.table-stock code { overflow-wrap: anywhere; }
+.brand-chips { margin-bottom: 14px; }
+.brand-chips .outline-button { min-height: 34px; padding: 4px 10px; text-transform: none; letter-spacing: 0; }
+.guide { display: grid; gap: 12px; margin: 0; padding-left: 22px; line-height: 1.6; }
 .table-orders th:nth-child(2) { width: 20%; }
 .table-orders th:last-child { min-width: 130px; }
 .number, .record-code, .record-link { font-variant-numeric: tabular-nums; }
@@ -306,6 +312,7 @@ form:has(select[name="currency"] option[value="cny"]:checked) .rate-cny { displa
 .config-form input:not([type="checkbox"]), .config-form textarea { width: 100%; text-transform: none; letter-spacing: 0; }
 .config-form textarea { resize: vertical; }
 .config-checkbox { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+.config-checkbox small { display: block; font-weight: 600; }
 .config-advanced { display: grid; border: var(--border); padding: 12px 14px; background: #ffffe6; }
 .config-advanced summary { cursor: pointer; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; font-size: .82rem; }
 .config-advanced label { margin-top: 14px; }
@@ -363,8 +370,8 @@ form:has(select[name="currency"] option[value="cny"]:checked) .rate-cny { displa
     tbody tr { display: block; margin-bottom: 14px; border: var(--border); background: var(--surface); box-shadow: var(--shadow-sm); }
     td { display: grid; grid-template-columns: minmax(92px, .82fr) minmax(0, 1.45fr); align-items: center; gap: 11px; padding: 8px 12px; border-bottom-width: 1px; }
     td:first-child { background: var(--cta); }
-    .table-products td:first-child { display: block; padding-block: 12px; }
-    .table-products td:first-child .cell-label { display: none; }
+    .table-products td:nth-child(2) { display: block; padding-block: 12px; }
+    .table-products td:nth-child(2) .cell-label { display: none; }
     .cell-label { display: block; font-size: .72rem; font-weight: 800; text-transform: uppercase; color: var(--muted); }
     .cell-value { min-width: 0; }
 }

@@ -33,21 +33,23 @@ NAVIGATION = (
     ("/bot-config", "Cấu hình bot", "telegram"),
     ("/", "Sản phẩm", "grid"),
     ("/orders", "Đơn hàng", "receipt"),
-    ("/wallet", "Nạp ví", "deposit"),
     ("/visitors", VISITORS_TITLE, "person"),
-    ("/warranty", "Bảo hành", "shield"),
-    ("/broadcast", "Gửi thông báo", "send"),
-    ("/notifications", "Biến động nguồn hàng", "bell"),
     ("/revenue", "Doanh thu", "chart"),
-    ("/assets", "Tài sản", "safe"),
-    ("/sepay", "Tiền vào SePay", "bank"),
+    ("/broadcast", "Thông báo bot", "send"),
+    ("/notifications", "Thông báo", "bell"),
+    ("/assets", "Tool", "safe"),
+    ("/settings", "Cài đặt", "settings"),
 )
+
+
+# Pages reached from a tab of another page light up that page in the sidebar.
+NAVIGATION_PARENTS = {"/warranty": "/orders", "/products": "/"}
 
 
 ADMIN_NAVIGATION = (("/", "Người dùng", "person"),)
 
 
-BADGES = {"/orders": "đơn cần xử lý", "/warranty": "yêu cầu bảo hành đang mở", "/notifications": "biến động chưa xem"}
+BADGES = {"/orders": "đơn hoặc yêu cầu bảo hành cần xử lý", "/notifications": "thông báo chưa xem"}
 
 
 def icon(name):
@@ -142,9 +144,7 @@ def customer_html(row, destination, *, profile=False):
 
 
 def customer_activity_links(buyer, *, profile=False, active=None):
-    views = [("orders", "Đơn hàng"), ("wallet", "Nạp ví")]
-    links = [f"<a class='outline-button' href='/{section}?buyer={buyer}'>{label}</a>"
-             for section, label in views if section != active]
+    links = [] if active == "orders" else [f"<a class='outline-button' href='/orders?buyer={buyer}'>Đơn hàng</a>"]
     if profile:
         links.insert(0, f"<a class='outline-button' href='/visitors/{buyer}'>Hồ sơ ví</a>")
     return f"<nav class='related-tabs' aria-label='Hoạt động khách hàng'>{' '.join(links)}</nav>"

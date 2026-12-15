@@ -10,7 +10,6 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 
-from app.services.payments.sepay import Sepay
 from app.services.payments.sepay_orders import BankOrders
 from app.services.shop import ShopStore
 from app.services.supplier import Fulfillment, SupplierCatalog, SupplierProduct
@@ -107,7 +106,6 @@ class AdminWebTests(TestCase):
                 self.assertNotIn(b"fixture-customer-password", (registry.root / "tenants.sqlite3").read_bytes())
                 server.tenants, server.shop_owner = registry, "fixture-owner"
                 server.bot_username = "ExampleShopBot"
-                server.sepay = Sepay("", "")
                 origin = f"http://127.0.0.1:{server.server_port}"
                 worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
                 worker.start()
@@ -175,7 +173,7 @@ class AdminWebTests(TestCase):
                         self.assertIn("https://t.me/OtherShopBot", request("/bot-config")[1])
                         self.assertNotIn("OwnerShopBot", request("/bot-config")[1])
                         self.assertEqual(request("/visitors/200")[0], 404)
-                        self.assertIn("Chưa kết nối SePay.", request("/sepay")[1])
+                        self.assertEqual(request("/sepay")[0], 404)  # the SePay page was removed
                         self.assertEqual(request("/logout", {})[0], 303)
                         self.assertEqual(request("/login", {"username": "fixture", "password": "wrong"})[0], 401)
                         credentials = {"username": "fixture-owner", "password": "fixture-owner-password"}
@@ -183,7 +181,7 @@ class AdminWebTests(TestCase):
                         self.assertEqual(request("/login", credentials)[0], 303)
                         self.assertEqual(request("/register")[0], 404)
                         self.assertIn("Gói GPT", request("/")[1])
-                        self.assertIn("Chưa kết nối SePay.", request("/sepay")[1])
+                        self.assertEqual(request("/sepay")[0], 404)  # the SePay page was removed
                         for route, _, _ in NAVIGATION:
                             status, page = request(route)
                             self.assertEqual(status, 200)
@@ -191,14 +189,14 @@ class AdminWebTests(TestCase):
                             self.assertIn("class='panel management-panel'", page)
                         orders_page = request("/orders?buyer=200")[1]
                         self.assertIn("href='/visitors/200'", orders_page)
-                        self.assertIn("href='/wallet?buyer=200'", orders_page)
+                        self.assertNotIn("/wallet", orders_page)
                         self.assertIn("Tổng kết quả", orders_page)
-                        self.assertIn("Lọc nhanh đơn hàng", orders_page)
+                        for tab in ("Tất cả đơn hàng", "Đơn hàng chờ", "Đơn bảo hành", "Tải xuống", "Giới hạn"):
+                            self.assertIn(tab, orders_page)
                         self.assertIn("Xem chi tiết", orders_page)
-                        self.assertIn("Giới hạn", orders_page)
-                        self.assertIn("Đã giao<span class='chip-count'>1</span>", orders_page)
-                        self.assertIn("Đã hoàn ví<span class='chip-count'>1</span>", request("/orders")[1])
-                        self.assertNotIn("đơn cần xử lý", orders_page)  # the underpaid order was refunded
+                        self.assertNotIn(order["code"], request("/orders?view=waiting")[1])  # already delivered
+                        self.assertIn(underpaid["code"], request("/orders?state=refunded")[1])
+                        self.assertNotIn("cần xử lý", orders_page)  # the underpaid order was refunded
                         revenue = request("/revenue")[1]
                         self.assertIn("<svg class='chart'", revenue)
                         self.assertIn("<polyline class='chart-line'", revenue)
@@ -215,18 +213,7 @@ class AdminWebTests(TestCase):
                         self.assertNotIn("demo<account>", exported)
                         visitor_page = request("/visitors/200")[1]
                         self.assertIn("href='/orders?buyer=200'", visitor_page)
-                        self.assertIn("href='/wallet?buyer=200'", visitor_page)
-                        self.assertIn("href='/visitors#adjust-wallet'", request("/wallet")[1])
-                        server.sepay = Sepay("fixture", "00000000-0000-0000-0000-000000000000", sandbox=True)
-                        with patch.object(Sepay, "transactions", return_value=[
-                            {"amount_in": 80_000, "transaction_date": "2026-12-11T10:00:00", "code": deposit["code"]},
-                            {"amount_in": 40_000, "transaction_date": "2026-12-11T10:01:00", "code": order["code"]},
-                        ]):
-                            sepay_page = request("/sepay")[1]
-                            self.assertIn("120.000 ₫", sepay_page)
-                            self.assertIn(f"href='/wallet?q={deposit['code']}'", sepay_page)
-                            self.assertIn(f"href='/orders?q={order['code']}'", sepay_page)
-                        self.assertIn("@nguyen_an", request("/wallet?q=%40nguyen_an")[1])
+                        self.assertEqual(request("/wallet")[0], 404)  # wallet top-ups were folded into the visitors page
                         self.assertIn("@nguyen_an", request("/orders?buyer=200")[1])
                         self.assertNotIn("demo&lt;account&gt;", request("/orders")[1])
                         self.assertIn("demo&lt;account&gt;", request("/orders/" + order["code"])[1])

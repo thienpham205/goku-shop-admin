@@ -9,10 +9,9 @@ from unittest import TestCase
 from unittest.mock import patch
 from urllib.parse import urlencode
 
-from app.services.payments.sepay import Sepay
 from app.services.payments.sepay_orders import BankOrders
 from app.services.shop import ShopStore
-from app.services.supplier import Fulfillment, SupplierCatalog, SupplierProduct
+from app.services.supplier import OWN_PREFIX, Fulfillment, SupplierCatalog, SupplierProduct, source_ref
 
 from goku_admin.auth import AdminAuth, password_hash
 from goku_admin.tenants import TenantBots
@@ -52,7 +51,7 @@ class AdminToolsTests(TestCase):
         server.tenants.add_account("owner", password_hash("owner-password"))
         server.auth = AdminAuth("fixture", password_hash("fixture-password"), server.tenants)
         server.shop_owner = "owner"
-        server.bot_username, server.sepay = "ExampleShopBot", Sepay("", "")
+        server.bot_username = "ExampleShopBot"
         self.port = server.server_port
         self.origin = f"http://127.0.0.1:{self.port}"
         worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
@@ -92,7 +91,7 @@ class AdminToolsTests(TestCase):
 
     def test_cancelling_an_order_waits_for_the_bot_and_then_refunds(self):
         order = self.paid_order()
-        self.assertIn(f"href='/orders/{order['code']}#cancel'>Hủy đơn", self.page("/orders"))
+        self.assertIn(f"href='/orders/{order['code']}#cancel'>Hủy<", self.page("/orders"))
         self.assertIn("Bot sẽ hoàn 40.000 ₫", self.page(f"/orders/{order['code']}"))
         status, headers, _ = self.request(f"/orders/{order['code']}/cancel", {})
         self.assertEqual((status, headers["Location"]), (303, f"/orders/{order['code']}#cancel"))
@@ -130,9 +129,14 @@ class AdminToolsTests(TestCase):
     def test_warranty_reply_and_photo(self):
         order = self.paid_order()
         code = self.store.create_warranty(order["code"], 200, "Sai <mật khẩu>", "telegram-file")
+        self.orders.db.execute("UPDATE bank_orders SET delivery='user:pass' WHERE code=?", (order["code"],))
+        self.orders.db.commit()
         listing = self.page("/warranty")
         self.assertIn("Sai &lt;mật khẩu&gt;", listing)
-        self.assertIn("1 yêu cầu bảo hành đang mở", listing)
+        self.assertIn("<pre>user:pass</pre>", listing)  # the account the customer complains about
+        self.assertIn("Đơn bảo hành<span class='chip-count'>1</span>", listing)
+        self.assertIn("2 đơn hoặc yêu cầu bảo hành cần xử lý", listing)  # the paid order and the request
+        self.assertIn("href='/orders' aria-current='page'", listing)
         self.assertEqual(self.request(f"/warranty/{code}/photo")[0], 502)  # no bot token configured
         with patch.object(web.Handler, "bot_value", return_value="1:token"), \
                 patch.object(web, "telegram_photo", return_value=(b"\xff\xd8\xffimage", "image/jpeg")) as fetch:
@@ -170,19 +174,34 @@ class AdminToolsTests(TestCase):
 
     def test_catalog_events_featured_products_and_assets(self):
         self.catalog.save([SupplierProduct("gpt1", "Gói GPT", "account", "45000", "VND", 3, "")])
+        reference = source_ref("gpt1")
         page = self.page("/notifications")
         self.assertIn("Đổi giá", page)
-        self.assertIn("1 biến động chưa xem", page)
+        self.assertIn("1 thông báo chưa xem", page)
+        self.assertIn(f"href='/products/{reference}'>Xem ngay thay đổi", page)
+        status, headers, _ = self.request(f"/products/{reference}/visibility", {"action": "hide", "back": "notifications"})
+        self.assertEqual((status, headers["Location"]), (303, "/notifications"))
+        self.assertEqual(self.orders.offer("gpt1")["stock_limit"], 0)  # no longer sold in the bot
+        self.assertIn("Treo lại", self.page("/notifications"))
+        self.assertEqual(self.request(f"/products/{reference}/visibility", {"action": "show", "back": "q=G%C3%B3i"})[2], b"")
+        self.assertIsNone(self.orders.offer("gpt1")["stock_limit"])
         self.assertEqual(self.request("/notifications", {})[0], 303)
-        self.assertNotIn("biến động chưa xem", self.page("/notifications"))
+        self.assertNotIn("thông báo chưa xem", self.page("/notifications"))
 
-        self.assertEqual(self.request("/products", {"product": "gpt1", "limit": "", "featured": "1"})[0], 303)
-        self.assertEqual(self.orders.featured(), ["gpt1"])
-        self.assertIn('value="1" checked> Nổi bật', self.page("/"))
+        form = {"limit": "", "featured": "1", "sale_price": "55.000"}
+        self.assertEqual(self.request(f"/products/{reference}", form | {"sale_price": "5"})[0], 400)
+        self.assertEqual(self.request(f"/products/{reference}", form)[0], 303)
+        self.assertEqual((self.orders.featured(), self.orders.offer("gpt1")["sale_price"]), (["gpt1"], 55_000))
+        listing = self.page("/?brand=Kh%C3%A1c")
+        self.assertIn("Tất cả<span class='chip-count'>1</span>", listing)
+        self.assertIn("55.000 ₫</strong><small>Giá nguồn 45.000 ₫", listing)
+        self.assertIn("Nổi bật", listing)
         self.catalog.save([SupplierProduct("gpt1", "Gói GPT", "account", "45000", "VND", None, "")])
-        self.assertIn("Có thể bán ∞", self.page("/"))  # the source reports no stock limit
-        self.assertEqual(self.request("/products", {"product": "gpt1", "limit": "2"})[0], 303)
+        self.assertIn("<span class='number'>∞</span>", self.page("/"))  # the source reports no stock limit
+        self.assertEqual(self.request(f"/products/{reference}", {"limit": "2", "sale_price": ""})[0], 303)
         self.assertEqual(self.orders.featured(), [])
+        self.assertIsNone(self.orders.offer("gpt1")["sale_price"])
+        self.assertEqual(self.request("/products/" + "0" * 24)[0], 404)
 
         self.paid_order()
         self.assertIn("Chưa có khóa nguồn hàng", self.page("/assets"))
@@ -191,6 +210,56 @@ class AdminToolsTests(TestCase):
             assets = self.page("/assets")
         self.assertIn("Tài sản ròng tại nguồn</span><strong>460.000 ₫", assets)  # 500.000 minus the 40.000 owed
         self.assertIn("Doanh thu hôm nay</span><strong>40.000 ₫", assets)
+        self.orders.request_cancel(self.orders.history(200)[0]["code"])
+        self.orders.apply_cancellations()
+        refunds = self.page("/assets?tab=refunds&q=g%C3%B3i+gpt")
+        self.assertIn("Tổng tiền đã hoàn vào ví</span><strong>40.000 ₫", refunds)
+        self.assertIn("@nguyen_an", refunds)
+
+    def test_own_stock_products_can_be_added_restocked_and_removed(self):
+        self.assertIn("Thêm sản phẩm", self.page("/"))
+        bad = {"name": "Netflix", "price": "abc", "items": ""}
+        self.assertEqual(self.request("/products/new", bad)[0], 400)
+        status, headers, _ = self.request("/products/new", {"name": "Netflix 1 tháng", "price": "30000",
+                                                            "items": "acc1|pw\r\nacc1|pw\r\nacc2|pw"})
+        self.assertEqual(status, 303)
+        path = headers["Location"].split("?")[0]
+        sku = self.store.products(include_hidden=True, limit=-1)[0]["sku"]
+        self.assertEqual(path, f"/products/{source_ref(OWN_PREFIX + sku)}")
+        self.assertEqual(self.store.product(sku)["stock"], 2)  # the repeated line is stored once
+        listing = self.page("/")
+        self.assertIn("Hàng của shop", listing)
+        self.assertIn(f"href='{path}#add-stock'>Thêm TK", listing)
+        self.assertEqual(self.request(path + "/stock", {"items": "acc3|pw"})[0], 303)
+        self.assertEqual(self.request(path, {"name": "Netflix Premium", "price": "35000", "featured": "1"})[0], 303)
+        self.assertEqual((self.store.product(sku)["name"], self.store.product(sku)["price"]), ("Netflix Premium", 35_000))
+        self.assertEqual(self.orders.featured(), [OWN_PREFIX + sku])
+        self.assertEqual(self.request(path + "/visibility", {"action": "hide", "back": "product"})[0], 303)
+        self.assertFalse(self.store.product(sku)["active"])
+        detail = self.page(path)
+        self.assertIn("acc3|pw", detail)
+        self.assertIn("Đang ẩn khỏi bot", detail)
+        item = self.store.db.execute("SELECT id FROM inventory WHERE content='acc3|pw'").fetchone()[0]
+        self.assertEqual(self.request(path + "/items", {"item": str(item)})[0], 303)
+        self.assertEqual(self.store.product(sku)["stock"], 2)
+        self.assertEqual(self.request(path + "/delete", {})[0], 303)
+        self.assertIsNone(self.store.product(sku))
+        self.assertEqual(self.request(path)[0], 404)
+
+    def test_settings_notifications_and_password(self):
+        settings = self.page("/settings")
+        self.assertIn("Chưa tìm thấy tệp cấu hình bot", settings)  # the fixture bot has no .env
+        self.assertIn("href='/settings' aria-current='page'", settings)
+        self.assertIn("Hướng dẫn nhanh", self.page("/bot-config?tab=guide"))
+        account = {"current": "owner-password", "password": "new-owner-password", "confirm": "new-owner-password"}
+        self.assertEqual(self.request("/settings/password", account | {"current": "wrong-password"})[0], 400)
+        self.assertEqual(self.request("/settings/password", account | {"confirm": "something-else"})[0], 400)
+        status, headers, _ = self.request("/settings/password", account)
+        self.assertEqual((status, headers["Location"]), (303, "/settings?tab=account&saved=password"))
+        self.assertEqual(self.request("/settings")[0], 303)  # the old session ended
+        self.cookie = headers["Set-Cookie"].split(";", 1)[0]
+        self.assertIn("Đã đổi mật khẩu", self.page("/settings?tab=account&saved=password"))
+        self.login("owner", "owner-password", 401)
 
     def test_operator_manages_accounts_and_sees_no_shop(self):
         self.cookie = self.login("fixture", "fixture-password")

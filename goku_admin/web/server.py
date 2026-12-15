@@ -10,25 +10,27 @@ from threading import Thread
 from time import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from app.services.payments.sepay import Sepay
+from secrets import token_hex
+
 from app.services.payments.sepay_orders import BankOrders, VN_TIME
 from app.services.shop import ShopStore
-from app.services.supplier import CatalogError, fetch_balance, sale_cost
+from app.services.supplier import OWN_PREFIX, CatalogError, fetch_balance, sale_cost, source_ref
 
 from .. import ROOT, read_config
 from ..auth import USERNAME, AdminAuth, add_user, password_hash, session_cookie, session_from_cookie
-from ..bot_config import CONFIG_TABS, DEFAULT_ON, BotConfiguration, BotConfigurationError
+from ..bot_config import BOT_CONFIG_TABS, CONFIG_TABS, DEFAULT_ON, BotConfiguration, BotConfigurationError
 from ..tenants import registry_from_config
 from .accounts import ACCOUNT_PATH, account_page, accounts_page, workspaces
-from .catalog import open_catalog, product_table, read_catalog
-from .layout import (ADMIN_NAVIGATION, CUSTOMER_ID, FORM_TOKEN, LOGIN_TOKEN, admin_shell, date_label, document,
-                     management_panel, metric, metric_strip, page_heading)
+from .catalog import (PRODUCT_PATH, find_product, new_product_page, open_catalog, own_products, parse_items, parse_name,
+                      parse_price, product_page, products_page, read_catalog, return_query)
+from .layout import (ADMIN_NAVIGATION, CUSTOMER_ID, FORM_TOKEN, LOGIN_TOKEN, NAVIGATION_PARENTS, admin_shell, date_label,
+                     document, management_panel, metric, metric_strip, page_heading)
 from .orders import (ATTENTION_STATES, CANCEL_PATH, ORDER_CODE, ORDER_EXTRA, ORDER_JOIN, SECTIONS, order_details,
                      transactions_page)
 from .revenue import revenue_page
-from .sepay_page import sepay_page
+from .settings import BOT_GUIDE, settings_page
 from .tools import (BROADCAST_BODY, MAX_PHOTO, UNPIN_PATH, WARRANTY_PATH, assets_page, broadcast_page, image_type,
-                    notifications_page, parse_broadcast, telegram_photo, warranty_page)
+                    notifications_page, parse_broadcast, refunds_page, telegram_photo, warranty_page)
 from .wallet import (ADJUSTMENT_REFERENCE, BLOCK_PATH, CUSTOMER_PATH, conversion_preview, visitor_details,
                      visitors_json, visitors_page)
 
@@ -106,8 +108,7 @@ class Handler(BaseHTTPRequestHandler):
                                        role="Quản trị hệ thống"), code)
             return
         active = "/" + urlsplit(self.path).path.split("/")[1]
-        if active == "/products":
-            active = "/"
+        active = NAVIGATION_PARENTS.get(active, active)
         name, username = self.workspace_name()
         onboarding = not self.has_shop
         attention = {}
@@ -116,7 +117,7 @@ class Handler(BaseHTTPRequestHandler):
             with closing(ShopStore(self.database)) as store:
                 attention["/orders"] = BankOrders(store).db.execute(
                     f"SELECT count(*) FROM bank_orders WHERE state IN ({marks})", ATTENTION_STATES).fetchone()[0]
-                attention["/warranty"] = store.db.execute(
+                attention["/orders"] += store.db.execute(
                     "SELECT count(*) FROM warranty_requests WHERE state='open'").fetchone()[0]
             with closing(open_catalog(self.database)) as catalog:
                 attention["/notifications"] = catalog.unseen()
@@ -285,9 +286,12 @@ class Handler(BaseHTTPRequestHandler):
         controls = "".join(
             f"<a class='outline-button' href='/bot-config?tab={key}'"
             + (" aria-current='page'" if key == tab else "") + f">{label}</a>"
-            for key, (label, _) in CONFIG_TABS.items()
+            for key, label in BOT_CONFIG_TABS.items()
         )
         heading = page_heading("Cấu hình bot") + f"<nav class='related-tabs order-shortcuts' aria-label='Cấu hình'>{controls}</nav>"
+        if tab == "guide":
+            self.page(heading + BOT_GUIDE)
+            return
         if not config.available:
             self.page(heading + management_panel("Kết nối dự án bot", "<p>Chưa tìm thấy tệp .env của bot cạnh thư mục dữ liệu SQLite.</p>"), code)
             return
@@ -400,17 +404,17 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.redirect("/bot-config")
             return
+        if target.path == "/settings":
+            self.page(settings_page(self.bot_configuration(), query.get("tab", [""])[0], self.account.username,
+                                    saved=query.get("saved", [""])[0]))
+            return
         if target.path == "/bot-config":
             tab = query.get("tab", ["telegram"])[0]
-            if tab not in CONFIG_TABS:
+            if tab not in BOT_CONFIG_TABS:
                 self.send_error(404)
                 return
             self.bot_config_page(self.bot_configuration(), tab, saved=query.get("saved") == ["1"],
                                  verify=tab == "telegram" and query.get("verify") == ["1"])
-            return
-        if target.path == "/sepay":
-            fallback = self.server.sepay if self.primary else Sepay("", "")
-            self.page(sepay_page(self.bot_configuration().sepay() or fallback))
             return
         with closing(ShopStore(self.database)) as store:
             orders = BankOrders(store)
@@ -431,11 +435,25 @@ class Handler(BaseHTTPRequestHandler):
                 self.page(broadcast_page(store, query))
                 return
             if target.path == "/notifications":
+                _, products = read_catalog(self.database)
                 with closing(open_catalog(self.database)) as catalog:
-                    self.page(notifications_page(catalog))
+                    self.page(notifications_page(catalog, products, orders.offers()))
                 return
             if target.path == "/assets":
-                self.page(assets_page(orders, datetime.now(VN_TIME), self.supplier_balance()))
+                if query.get("tab") == ["refunds"]:
+                    self.page(refunds_page(orders, query))
+                else:
+                    self.page(assets_page(orders, datetime.now(VN_TIME), self.supplier_balance(), self.usdt_rate()))
+                return
+            if target.path == "/products/new":
+                self.page(new_product_page())
+                return
+            if match := PRODUCT_PATH.fullmatch(target.path):
+                entry = None if match[2] else self.product_entry(store, match[1])
+                if entry is None:
+                    self.page("<h1>Không tìm thấy sản phẩm</h1><p><a href='/'>Về Sản phẩm</a></p>", 404)
+                else:
+                    self.page(product_page(*entry, orders, saved=query.get("saved", [""])[0], rate=self.usdt_rate()))
                 return
             if target.path == "/revenue":
                 self.page(revenue_page(orders, query, datetime.now(VN_TIME)))
@@ -469,20 +487,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.page("<h1>Không tìm thấy giao dịch</h1>", 404)
                 return
             updated, products = read_catalog(self.database)
+            mine, own = own_products(store)
+            products = mine + products
             snapshot = date_label(updated) if updated else "Chưa có dữ liệu"
-            term = query.get("q", [""])[0][:100].strip()
-            brand = query.get("brand", [""])[0][:80]
             offers = orders.offers()
-            on_sale = sum(sale_cost(product) is not None and
-                          orders.remaining(product, offers.get(product.product_id)) >= product.purchase_requirements.get("quantityFixed", 1)
+            on_sale = sum(sale_cost(product) is not None and not (product.product_id in own and not own[product.product_id]["active"])
+                          and orders.remaining(product, offers.get(product.product_id)) >= product.purchase_requirements.get("quantityFixed", 1)
                           for product in products)
-            message = "<p class='notice' role='status'>Đã lưu thiết lập sản phẩm.</p>" if query.get("saved") == ["1"] else ""
+            message = {"1": "Đã lưu thiết lập sản phẩm.", "deleted": "Đã xóa sản phẩm."}.get(query.get("saved", [""])[0], "")
+            message = f"<p class='notice' role='status'>{message}</p>" if message else ""
             summary = metric_strip("Tình trạng danh mục",
-                                   metric("Gói nguồn hàng", f"{len(products):,}".replace(",", "."), "grid", "tone-green"),
-                                   metric("Gói đang bán", f"{on_sale:,}".replace(",", "."), "stock", "tone-gold"),
-                                   metric("Cập nhật gần nhất · GMT+7", snapshot, "clock", "tone-blue"))
-            self.page(page_heading("Sản phẩm", "Giá và tồn kho cập nhật từ nguồn hàng.")
-                      + message + summary + product_table(products, orders, offers, term, brand))
+                                   metric("Sản phẩm", f"{len(products):,}".replace(",", "."), "grid", "tone-green"),
+                                   metric("Đang bán trong bot", f"{on_sale:,}".replace(",", "."), "stock", "tone-gold"),
+                                   metric("Nguồn hàng cập nhật · GMT+7", snapshot, "clock", "tone-blue"))
+            self.page(products_page(products, own, orders, query, rate=self.usdt_rate(), summary=summary, message=message))
 
     def do_POST(self):
         if not self.allowed() or self.headers.get("Origin") != (self.public_origin or ORIGIN):
@@ -505,9 +523,11 @@ class Handler(BaseHTTPRequestHandler):
             self.save_broadcast()
             return
         config_request = target.path == "/bot-config"
+        stock_request = target.path == "/products/new" or target.path.endswith("/stock")
+        limit = 16_384 if config_request or WARRANTY_PATH.fullmatch(target.path) else 2048
         try:
             length = int(self.headers.get("Content-Length", 0))
-            if not 1 <= length <= (16_384 if config_request or WARRANTY_PATH.fullmatch(target.path) else 2048):
+            if not 1 <= length <= (2_200_000 if stock_request else limit):
                 raise ValueError
             fields = parse_qs(self.rfile.read(length).decode("utf8"), keep_blank_values=True,
                               max_num_fields=12 if config_request else 8)
@@ -566,9 +586,22 @@ class Handler(BaseHTTPRequestHandler):
             self.server.tenants.set_enabled(self.account.username, action == ["start"])
             self.redirect("/bot-config")
             return
+        if target.path == "/settings/password":
+            self.change_password(fields)
+            return
+        if target.path == "/settings":
+            config = self.bot_configuration()
+            try:
+                config.save("notifications", fields)
+            except (OSError, UnicodeError, BotConfigurationError) as failure:
+                error = str(failure) if isinstance(failure, BotConfigurationError) else "Không lưu được cấu hình bot."
+                self.page(settings_page(config, "", self.account.username, error=error), 400)
+            else:
+                self.redirect("/settings?saved=1")
+            return
         if config_request:
             tab = parse_qs(target.query).get("tab", ["telegram"])[0]
-            if tab not in CONFIG_TABS:
+            if tab not in BOT_CONFIG_TABS or tab == "guide":
                 self.send_error(404)
                 return
             config = self.bot_configuration()
@@ -580,8 +613,11 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.redirect(f"/bot-config?tab={tab}&saved=1")
             return
-        if self.path == "/products":
-            self.save_product(fields)
+        if target.path == "/products/new":
+            self.create_product(fields)
+            return
+        if match := PRODUCT_PATH.fullmatch(target.path):
+            self.save_product(match[1], match[2], fields)
             return
         if match := CANCEL_PATH.fullmatch(target.path):
             with closing(ShopStore(self.database)) as store:
@@ -752,26 +788,114 @@ class Handler(BaseHTTPRequestHandler):
                 return
         self.redirect(f"{return_path}?saved=1" if list_query is None else f"{return_path}&saved=1#adjust-wallet")
 
-    def save_product(self, fields):
-        try:
-            product_id = fields["product"][0]
-            cap = fields.get("limit", [""])[0]
-            cap = int(cap) if cap else None
-            if cap is not None and not 0 <= cap <= 100_000:
-                raise ValueError
-        except (ValueError, KeyError):
-            self.page("<h1>Số lượng chưa hợp lệ</h1><p><a href='/'>Về danh mục</a></p>", 400)
-            return
-        _, products = read_catalog(self.database)
-        product = next((p for p in products if p.product_id == product_id), None)
+    def product_entry(self, store, reference):
+        """The product a page or form names, with its offer and, for the shop's own stock, its stored row."""
+        mine, own = own_products(store)
+        product = find_product(reference, mine + read_catalog(self.database)[1])
         if product is None:
-            self.page("<h1>Không tìm thấy sản phẩm</h1><p><a href='/'>Về danh mục</a></p>", 409)
+            return None
+        return product, BankOrders(store).offer(product.product_id), own.get(product.product_id)
+
+    def create_product(self, fields):
+        name, price = fields.get("name", [""])[0], fields.get("price", [""])[0]
+        try:
+            title, amount = parse_name(name), parse_price(price)
+            items = parse_items(fields.get("items", [""])[0], optional=True)
+        except ValueError as error:
+            self.page(new_product_page(error=str(error), name=name, price=price), 400)
             return
+        sku = f"sp{token_hex(5)}"
         with closing(ShopStore(self.database)) as store:
-            BankOrders(store).save_offer(product_id, sale_cost(product) or 0, cap, fields.get("featured") == ["1"])
-        query = parse_qs(fields.get("return", [""])[0])
-        location = "/?" + urlencode({"saved":"1", "q":query.get("q",[""])[0], "brand":query.get("brand",[""])[0]})
+            store.upsert_product(sku, title, amount)
+            if items:
+                store.add_stock(sku, items)
+        self.redirect(f"/products/{source_ref(OWN_PREFIX + sku)}?saved=created")
+
+    def save_product(self, reference, action, fields):
+        with closing(ShopStore(self.database)) as store:
+            entry = self.product_entry(store, reference)
+            if entry is None:
+                self.page("<h1>Không tìm thấy sản phẩm</h1><p><a href='/'>Về Sản phẩm</a></p>", 404)
+                return
+            product, offer, row = entry
+            orders = BankOrders(store)
+            location = f"/products/{reference}?saved=1"
+            try:
+                if action == "visibility":
+                    choice = fields.get("action", [""])[0]
+                    if choice not in {"hide", "show"}:
+                        raise ValueError("Thao tác chưa hợp lệ.")
+                    if row:
+                        with store.db:
+                            store.db.execute("UPDATE products SET active=? WHERE sku=?", (int(choice == "show"), row["sku"]))
+                    else:
+                        orders.save_offer(product.product_id, sale_cost(product) or 0, 0 if choice == "hide" else None,
+                                          None, offer["sale_price"] if offer else None)
+                    back = fields.get("back", [""])[0]
+                    location = {"product": f"/products/{reference}", "notifications": "/notifications"}.get(
+                        back, "/?" + return_query(back))
+                elif action == "stock" and row:
+                    store.add_stock(row["sku"], parse_items(fields.get("items", [""])[0]))
+                    location = f"/products/{reference}?saved=stock#stock"
+                elif action == "items" and row:
+                    item = fields.get("item", [""])[0]
+                    with store.db:
+                        store.db.execute("""
+                            DELETE FROM inventory WHERE id=? AND sku=? AND NOT EXISTS(SELECT 1 FROM orders WHERE item_id=inventory.id)
+                        """, (int(item) if item.isdigit() else 0, row["sku"]))
+                    location = f"/products/{reference}?saved=item#stock"
+                elif action == "delete" and row:
+                    with store.transaction():
+                        if store.db.execute("""
+                            SELECT 1 FROM orders WHERE sku=? UNION ALL SELECT 1 FROM bank_orders WHERE product_id=? LIMIT 1
+                        """, (row["sku"], product.product_id)).fetchone():
+                            raise ValueError("Sản phẩm đã có đơn nên chỉ ẩn được, không xóa được.")
+                        store.db.execute("DELETE FROM inventory WHERE sku=?", (row["sku"],))
+                        store.db.execute("DELETE FROM products WHERE sku=?", (row["sku"],))
+                        store.db.execute("DELETE FROM bank_offers WHERE product_id=?", (product.product_id,))
+                    location = "/?saved=deleted"
+                elif action is None:
+                    featured = fields.get("featured") == ["1"]
+                    if row:
+                        name, price = parse_name(fields.get("name", [""])[0]), parse_price(fields.get("price", [""])[0])
+                        with store.db:
+                            store.db.execute("UPDATE products SET name=?, price=? WHERE sku=?", (name, price, row["sku"]))
+                        orders.save_offer(product.product_id, price, None, featured)
+                    else:
+                        cap = fields.get("limit", [""])[0].strip()
+                        if cap and (not cap.isdigit() or int(cap) > 100_000):
+                            raise ValueError("Giới hạn bán cần là số từ 0 đến 100.000.")
+                        orders.save_offer(product.product_id, sale_cost(product) or 0, int(cap) if cap else None, featured,
+                                          parse_price(fields.get("sale_price", [""])[0], optional=True))
+                else:
+                    raise ValueError("Thao tác chưa hợp lệ.")
+            except ValueError as error:
+                product, offer, row = self.product_entry(store, reference)
+                self.page(product_page(product, offer, row, orders, error=str(error), rate=self.usdt_rate()), 400)
+                return
         self.redirect(location)
+
+    def change_password(self, fields):
+        auth, username = self.server.auth, self.account.username
+        current, new, again = (fields.get(key, [""])[0] for key in ("current", "password", "confirm"))
+        error = ""
+        if not 8 <= len(new) <= 256:
+            error = "Mật khẩu mới cần từ 8 đến 256 ký tự."
+        elif new != again:
+            error = "Hai lần nhập mật khẩu mới chưa khớp."
+        else:
+            token, status = auth.login(username, current)
+            if not token:
+                error = "Thử lại sau 30 giây." if status == 429 else "Mật khẩu hiện tại chưa đúng."
+            auth.logout(token)
+        if error:
+            self.page(settings_page(self.bot_configuration(), "account", username, error=error), 400)
+            return
+        self.server.tenants.update_account(username, verifier=password_hash(new))
+        # The new password ends every open session, so sign this browser in again.
+        token, _ = auth.login(username, new)
+        auth.logout(session_from_cookie(self.headers.get("Cookie", "")))
+        self.redirect("/settings?tab=account&saved=password", cookie=session_cookie(token, secure=bool(self.public_origin)))
 
 
 def main():
@@ -791,15 +915,13 @@ def main():
         raise SystemExit("Địa chỉ công khai phải là URL HTTPS không có đường dẫn.")
     shop_name = values.get("SHOP_NAME", "").strip() or "GoKu Shop"
     bot_username = values.get("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@")
-    sepay = Sepay(values.get("SEPAY_API_TOKEN", "").strip(), values.get("SEPAY_BANK_ACCOUNT_ID", "").strip(),
-                  values.get("SEPAY_SANDBOX", "0") == "1")
 
     if values.get("PUBLIC_ADMIN_ORIGIN", "").strip():
         print("PUBLIC_ADMIN_ORIGIN không còn dùng: quản trị viên đăng nhập qua PUBLIC_WEB_ORIGIN.", flush=True)
 
     def workspace(server, auth, origin=""):
         server.auth, server.tenants, server.shop_name, server.public_origin = auth, tenants, shop_name, origin
-        server.database, server.bot_username, server.sepay, server.shop_owner = database, bot_username, sepay, shop_owner
+        server.database, server.bot_username, server.shop_owner = database, bot_username, shop_owner
 
     with ExitStack() as stack:
         server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", PORT), Handler))

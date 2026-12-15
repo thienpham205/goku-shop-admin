@@ -21,8 +21,6 @@ CONFIG_TABS = {
         ("SUPPORT_USERNAME", "Username hỗ trợ", "text", 33),
         ("ANNOUNCE_CHAT", "Kênh thông báo", "text", 33),
         ("CATALOG_BRAND_LOGOS", "Hiển thị logo thương hiệu tùy chỉnh", "checkbox", 1),
-        ("NOTIFY_ORDERS", "Báo quản trị viên khi có đơn mới hoặc khách nạp ví", "checkbox", 1),
-        ("NOTIFY_WARRANTY", "Báo quản trị viên khi khách gửi yêu cầu bảo hành", "checkbox", 1),
     )),
     "sepay": ("SePay và mã QR", (
         ("SEPAY_QR_BANK", "Ngân hàng", "text", 32),
@@ -43,9 +41,17 @@ CONFIG_TABS = {
         ("CANBOSO_API_KEY", "Khóa API nguồn hàng", "password", 384),
         ("CANBOSO_SYNC_SECONDS", "Khoảng đồng bộ tự động (giây, 0 để đồng bộ thủ công)", "text", 9),
     )),
+    # Shown on the Settings page; the bot sends these to the admin IDs in Telegram.
+    "notifications": ("Thông báo cho quản trị viên", (
+        ("NOTIFY_ORDERS", "Tất cả đơn hàng", "checkbox", 1),
+        ("NOTIFY_WARRANTY", "Đơn bảo hành", "checkbox", 1),
+        ("NOTIFY_SOLDOUT", "Sản phẩm hết hàng", "checkbox", 1),
+    )),
 }
+# The tabs of the bot configuration page; the guide has no settings.
+BOT_CONFIG_TABS = {key: CONFIG_TABS[key][0] for key in ("telegram", "sepay", "binance", "supplier")} | {"guide": "Hướng dẫn nhanh"}
 # Switches the bot treats as on while the .env does not mention them.
-DEFAULT_ON = frozenset({"CATALOG_BRAND_LOGOS", "NOTIFY_ORDERS", "NOTIFY_WARRANTY"})
+DEFAULT_ON = frozenset({"CATALOG_BRAND_LOGOS", "NOTIFY_ORDERS", "NOTIFY_WARRANTY", "NOTIFY_SOLDOUT"})
 BOT_DATABASE = re.compile(r"shop-(?:test-)?([1-9][0-9]*)\.sqlite3")
 BOT_TOKEN = re.compile(r"([1-9][0-9]*):[A-Za-z0-9_-]+")
 BOT_USERNAME = re.compile(r"[A-Za-z0-9_]{5,32}")

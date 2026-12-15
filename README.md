@@ -31,17 +31,17 @@ Có thể nhập cấu hình bot từ tệp riêng với `python -m goku_admin.t
 
 Để dùng web từ ngoài VPS, đặt `PUBLIC_WEB_ORIGIN` thành URL HTTPS và cấu hình reverse proxy đến `127.0.0.1:4195` theo [mẫu Caddy](deploy/goku-shop-public.Caddyfile). Quản trị viên và chủ cửa hàng đăng nhập chung tại địa chỉ này. Tài khoản quản trị vào trang quản trị, còn tài khoản chủ cửa hàng chỉ thấy bot của mình. Cổng `4194` vẫn dùng được qua đường hầm SSH.
 
-- **Sản phẩm** xem giá và tồn nguồn hàng, lọc theo thương hiệu, đặt giới hạn bán và đánh dấu gói Nổi bật (hiện ở mục 🔥 đầu danh mục bot).
-- **Đơn hàng** xem khách mua, sản phẩm, số lượng, trạng thái và tiền thực nhận. Mở mã đơn để xem thông tin bàn giao hoặc hủy đơn chưa giao: bot hoàn tiền đã thu vào ví khách, đơn chưa trả tiền chuyển sang hết hạn. Đơn đang giao không hủy được.
-- **Nạp ví** xem khách nạp, phương thức, tiền thực nhận và khoản đã cộng vào ví.
+- **Cấu hình bot** gồm Telegram, SePay/QR, Binance, nguồn hàng và Hướng dẫn nhanh dựng bot.
+- **Sản phẩm** lọc theo thương hiệu bằng các nút kèm số lượng, tìm theo tên, xem giá bot, giá USDT (theo `BINANCE_USDT_VND_RATE`) và số còn bán được. Sửa từng gói để đặt giá bot riêng (khách trả giá này, cửa hàng vẫn mua ở nguồn theo giá nguồn), giới hạn bán và Nổi bật (mục 🔥 đầu danh mục bot), hoặc Ẩn/Hiện gói khỏi bot. **Thêm sản phẩm** tạo hàng tự nhập: nhập tài khoản mỗi dòng một cái (Thêm TK), bot bán qua chuyển khoản hoặc ví và tự giao lần lượt từng tài khoản.
+- **Đơn hàng** có tab Tất cả đơn hàng, Đơn hàng chờ (đã thu tiền nhưng chưa giao hoặc cần đối soát) và Đơn bảo hành, lọc theo trạng thái, giới hạn số dòng và tải CSV. Mở mã đơn để xem bàn giao hoặc hủy đơn chưa giao: bot hoàn tiền đã thu vào ví khách, đơn chưa trả tiền chuyển sang hết hạn. Đơn đang giao không hủy được. Đơn bảo hành hiện tài khoản đã giao, ghi chú và ảnh lỗi của khách, và gửi trả lời cho khách.
 - **Người truy cập bot** cộng hoặc trừ ví theo VND, USDT hoặc CNY. Ví bot lưu bằng VND nên USDT và CNY được quy đổi theo tỷ giá, mặc định lấy `BINANCE_USDT_VND_RATE`, và cần xác nhận trước khi ghi. Có thêm Top người mua, Danh sách chặn (bot bỏ qua khách bị chặn) và xuất JSON.
-- **Bảo hành** nhận yêu cầu khách gửi từ nút Bảo hành trong bot (mô tả lỗi, có thể kèm ảnh) và gửi trả lời cho khách.
-- **Gửi thông báo** gửi tin nhắn, có thể kèm ảnh và ghim, tới mọi khách chưa bị chặn. Bot gửi dần khoảng 20 khách mỗi giây và có thể bỏ ghim sau.
-- **Biến động nguồn hàng** ghi gói mới, đổi tên, đổi giá, hết hàng, có hàng lại và ngừng bán sau mỗi lần đồng bộ.
 - **Doanh thu** vẽ biểu đồ doanh thu, lợi nhuận hoặc số đơn theo ngày trong tháng hoặc theo tháng trong năm, chỉ tính đơn đã nhận tiền và chưa hoàn ví.
-- **Tài sản** so số dư nhập hàng với tiền khách giữ trong ví và giá vốn đơn chưa giao.
+- **Thông báo bot** gửi tin nhắn, có thể kèm ảnh và ghim, tới mọi khách chưa bị chặn. Bot gửi dần khoảng 20 khách mỗi giây và có thể bỏ ghim sau.
+- **Thông báo** ghi gói mới, đổi tên, đổi giá, hết hàng, có hàng lại và ngừng bán sau mỗi lần đồng bộ nguồn hàng, kèm nút Xem ngay thay đổi và Gỡ treo/Treo lại gói.
+- **Tool** có Tổng tài sản (số dư nhập hàng so với tiền khách giữ trong ví và giá vốn đơn chưa giao, quy đổi USDT) và Refund Finder tra mọi khoản bot đã hoàn vào ví khách.
+- **Cài đặt** bật hoặc tắt từng loại tin bot nhắn cho quản trị viên (đơn hàng, đơn bảo hành, sản phẩm tự nhập hết hàng) và đổi mật khẩu đăng nhập.
 
-Trong Cấu hình bot › Telegram có hai công tắc báo quản trị viên qua Telegram khi có đơn mới, khách nạp ví hoặc yêu cầu bảo hành. Hủy đơn, gửi thông báo và trả lời bảo hành do bot đang chạy thực hiện, nên bot phải đang chạy.
+Hủy đơn, gửi thông báo, trả lời bảo hành và giao hàng tự nhập do bot đang chạy thực hiện, nên bot phải đang chạy.
 
 ## Cấu trúc thư mục
 
@@ -59,11 +59,11 @@ goku_admin/            mã nguồn web quản trị
     accounts.py        trang Người dùng của tài khoản quản trị
     layout.py          khung trang, menu, bảng và định dạng dùng chung
     catalog.py         trang Sản phẩm
-    orders.py          trang Đơn hàng, Nạp ví
+    orders.py          trang Đơn hàng
     wallet.py          trang Người truy cập bot và điều chỉnh ví
     revenue.py         trang Doanh thu
-    tools.py           trang Bảo hành, Gửi thông báo, Biến động nguồn hàng, Tài sản
-    sepay_page.py      trang Tiền vào SePay
+    tools.py           trang Đơn bảo hành, Thông báo bot, Thông báo, Tool
+    settings.py        trang Cài đặt và Hướng dẫn nhanh
     admin.css          giao diện
 tests/                 kiểm thử
 deploy/                mẫu Caddy và dịch vụ systemd

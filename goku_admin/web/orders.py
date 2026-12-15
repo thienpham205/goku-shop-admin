@@ -1,14 +1,14 @@
-"""Trang đơn hàng và nạp ví."""
+"""Trang đơn hàng."""
 
 import csv
 from html import escape
 from io import StringIO
+import json
 import re
 from urllib.parse import urlencode
 
-from app.services.payments.binance import BINANCE_CHANNELS, usdt_label
 from app.bot.navigation import search_text
-from app.services.payments.sepay_orders import CANCELLABLE, STATES, TOPUP_STATES
+from app.services.payments.sepay_orders import CANCELLABLE, STATES
 
 from .layout import (CUSTOMER_ID, FORM_TOKEN, PAGE_SIZE, customer_activity_links, customer_html, date_label,
                      details_html, icon, management_panel, metric, metric_strip, optional_vnd, page_heading,
@@ -32,57 +32,67 @@ ORDER_EXTRA = """, debit.delta AS wallet_debit"""
 ORDER_JOIN = """LEFT JOIN wallet_ledger AS debit ON debit.kind='purchase' AND debit.reference=t.code"""
 
 
-# The ledger is what the customer's balance really got, which can differ from the quoted amount.
-WALLET_EXTRA = """, credit.delta AS wallet_credit"""
-
-
-WALLET_JOIN = """LEFT JOIN wallet_ledger AS credit ON credit.kind='topup' AND credit.reference=t.code"""
-
-
 SECTIONS = {
-    "orders": ("bank_orders", "Đơn hàng Telegram", STATES,
-               ("Mã đơn", "Sản phẩm", "SL", "Tổng đơn", "Khách hàng", "Trạng thái", "Thanh toán", "Bàn giao")),
-    "wallet": ("wallet_topups", "Nạp ví Telegram", TOPUP_STATES,
-               ("Mã nạp", "Khách hàng", "Kênh nạp", "Yêu cầu", "Thực nhận", "Cộng vào ví", "Trạng thái")),
+    "orders": ("bank_orders", "Đơn hàng của bạn", STATES,
+               ("Mã đơn", "Sản phẩm", "SL", "Số tiền", "Khách hàng", "Trạng thái", "Thanh toán", "Hành động")),
 }
 
 
 TRANSACTION_SUMMARIES = {
     "orders": ("Danh sách đơn hàng", "Đã giao", "fulfilled", "Cần đối soát", "review", "receipt"),
-    "wallet": ("Yêu cầu nạp ví", "Đã cộng vào ví", "credited", "Chờ chuyển tiền", "pending", "deposit"),
 }
+
+
+ORDER_VIEWS = {"": "Tất cả đơn hàng", "waiting": "Đơn hàng chờ"}
+
+
+def order_tabs(db, active):
+    """The tabs of the orders section; warranty requests live on their own page."""
+    marks = ",".join("?" * len(ATTENTION_STATES))
+    waiting = db.execute(f"SELECT count(*) FROM bank_orders WHERE state IN ({marks})", ATTENTION_STATES).fetchone()[0]
+    warranty = db.execute("SELECT count(*) FROM warranty_requests WHERE state='open'").fetchone()[0]
+    tabs = (("/orders", "Tất cả đơn hàng", 0, active == ""), ("/orders?view=waiting", "Đơn hàng chờ", waiting, active == "waiting"),
+            ("/warranty", "Đơn bảo hành", warranty, active == "warranty"))
+    links = "".join(f"<a class='outline-button' href='{url}'{' aria-current=true' if current else ''}>{label}"
+                    + (f"<span class='chip-count'>{count}</span>" if count else "") + "</a>"
+                    for url, label, count, current in tabs)
+    return f"<nav class='related-tabs order-shortcuts' aria-label='Nhóm đơn hàng'>{links}</nav>"
+
+
+def customer_inputs(row):
+    """What the buyer typed at checkout, such as the email that receives a slot."""
+    try:
+        data = json.loads(row["purchase_data"] or "{}")
+    except ValueError:
+        return ""
+    lines = []
+    if isinstance(data.get("customer_email"), str):
+        lines.append(f"Email slot: {data['customer_email']}")
+    if isinstance(data.get("customer_accounts"), list):
+        lines.extend(f"Tài khoản: {account}" for account in data["customer_accounts"] if isinstance(account, str))
+    return "".join(f"<small>{escape(line)}</small>" for line in lines)
 
 
 def transaction_cells(row, section, states):
     code = escape(row["code"])
     date = date_label(row["created"])
-    reference = (f"<a class='record-link' href='/{section}/{code}'><code>{code}</code></a>"
-                 if section != "wallet" else f"<code class='record-code'>{code}</code>")
-    identifier = f"{reference}<small>{date}</small>"
+    identifier = f"<a class='record-link' href='/{section}/{code}'><code>{code}</code></a><small>{date}</small>"
     state = state_label(row["state"], states)
-    if section == "orders":
-        paid = -row["wallet_debit"] if row["wallet_debit"] is not None else row["received_amount"]
-        method = "Ví Telegram" if row["wallet_debit"] is not None else "SePay"
-        payment = f"<strong class='number'>{optional_vnd(paid)}</strong><small>{method} · {date_label(row['paid_at'])}</small>"
-        delivery = "Đã giao" if row["state"] == "fulfilled" else "Chưa giao"
-        cancel = ""
-        if row["state"] in CANCELLABLE:
-            if row["cancel_requested"]:
-                delivery = "Đang hủy"
-            else:
-                cancel = f"<a class='outline-button' href='/orders/{code}#cancel'>Hủy đơn</a>"
-        details = (f"<div class='order-delivery'><small>{delivery}</small>"
-                   f"<a class='outline-button' href='/orders/{code}'>Xem chi tiết</a>{cancel}</div>")
-        return (identifier, escape(row["title"]), row["quantity"], f"<span class='number'>{vnd(row['amount'])}</span>",
-                customer_html(row, "wallet", profile=True), state, payment, details)
-    is_crypto = row["channel"] in BINANCE_CHANNELS
-    method = BINANCE_CHANNELS.get(row["channel"], "SePay")
-    quote = usdt_label(row["crypto_units"]) if is_crypto else vnd(row["amount"])
-    received = row["received_amount"]
-    actual = usdt_label(received) if is_crypto and received is not None else optional_vnd(received)
-    credited = optional_vnd(row["wallet_credit"])
-    return (identifier, customer_html(row, "orders", profile=True), f"<span class='tag'>{method}</span>",
-            quote, actual, f"<span class='number'>{credited}</span>", state)
+    paid = -row["wallet_debit"] if row["wallet_debit"] is not None else row["received_amount"]
+    method = "Ví Telegram" if row["wallet_debit"] is not None else "SePay"
+    payment = f"<strong class='number'>{optional_vnd(paid)}</strong><small>{method} · {date_label(row['paid_at'])}</small>"
+    delivery = "Đã giao" if row["state"] == "fulfilled" else "Chưa giao"
+    cancel = ""
+    if row["state"] in CANCELLABLE:
+        if row["cancel_requested"]:
+            delivery = "Đang hủy"
+        else:
+            cancel = f"<a class='outline-button' href='/orders/{code}#cancel'>Hủy</a>"
+    details = (f"<div class='order-delivery'><small>{delivery}</small>"
+               f"<a class='outline-button' href='/orders/{code}'>Xem chi tiết</a>{cancel}</div>")
+    return (identifier, escape(row["title"]) + customer_inputs(row), row["quantity"],
+            f"<span class='number'>{vnd(row['amount'])}</span>", customer_html(row, "orders", profile=True),
+            state, payment, details)
 
 
 def orders_csv(rows):
@@ -105,18 +115,20 @@ def transactions_page(orders, section, query, *, export=False):
     table, title, states, columns = SECTIONS[section]
     term = query.get("q", [""])[0][:100].strip()
     state = query.get("state", [""])[0]
+    view = query.get("view", [""])[0]
+    view = view if view in ORDER_VIEWS else ""
     buyer = query.get("buyer", [""])[0]
     page = query.get("page", [""])[0]
     page = max(1, int(page)) if re.fullmatch(r"[0-9]{1,7}", page) else 1
     limit = query.get("limit", [""])[0]
-    page_size = next((size for size in ORDER_PAGE_SIZES if str(size) == limit), PAGE_SIZE) if section == "orders" else PAGE_SIZE
+    page_size = next((size for size in ORDER_PAGE_SIZES if str(size) == limit), PAGE_SIZE)
     predicates, params = [], []
+    if view == "waiting":
+        predicates.append(f"t.state IN ({','.join('?' * len(ATTENTION_STATES))})")
+        params.extend(ATTENTION_STATES)
     if term:
-        fields = ["t.code", "CAST(t.buyer AS TEXT)", "c.display_name", "c.username"]
-        if section == "orders":
-            fields += ["t.title", "t.provider_code", "t.transaction_id"]
-        else:
-            fields += ["t.transaction_id"]
+        fields = ["t.code", "CAST(t.buyer AS TEXT)", "c.display_name", "c.username",
+                  "t.title", "t.provider_code", "t.transaction_id"]
         orders.db.create_function("shop_search", 1, lambda value: search_text(value or ""), deterministic=True)
         normalized = search_text(term)
         predicates.append("(" + " OR ".join(f"instr(shop_search({field}),?)>0" for field in fields) + ")")
@@ -126,16 +138,13 @@ def transactions_page(orders, section, query, *, export=False):
         params.append(int(buyer))
     else:
         buyer = ""
-    # Shortcut counts ignore the state filter so every chip shows its own total.
-    base_where, base_params = ("WHERE " + " AND ".join(predicates) if predicates else ""), list(params)
     if state in states:
         predicates.append("t.state=?")
         params.append(state)
     where = "WHERE " + " AND ".join(predicates) if predicates else ""
-    extra, join = (ORDER_EXTRA, ORDER_JOIN) if section == "orders" else (WALLET_EXTRA, WALLET_JOIN)
     result = orders.db.execute(f"""
-        SELECT t.*, c.display_name, c.username {extra}
-        FROM {table} AS t LEFT JOIN bot_customers AS c ON c.user_id=t.buyer {join}
+        SELECT t.*, c.display_name, c.username {ORDER_EXTRA}
+        FROM {table} AS t LEFT JOIN bot_customers AS c ON c.user_id=t.buyer {ORDER_JOIN}
         {where} ORDER BY t.created DESC, t.rowid DESC LIMIT ? OFFSET ?
     """, (*params, page_size + 1, (page - 1) * page_size)).fetchall()
     if export:
@@ -150,36 +159,18 @@ def transactions_page(orders, section, query, *, export=False):
                            metric(attention_label, attention, "clock", "tone-gold"))
     options = "".join(f"<option value='{key}'{' selected' if state == key else ''}>{escape(label)}</option>"
                       for key, label in states.items())
-    clear = f"<a class='quiet-link' href='/{section}'>Bỏ lọc</a>" if term or state in states or buyer else ""
+    clear = f"<a class='quiet-link' href='/{section}'>Bỏ lọc</a>" if term or state in states or buyer or view else ""
     control = (f"<form class='filters'><label class='search'>{icon('search')}"
                f"<input name='q' aria-label='Tìm giao dịch' value='{escape(term)}' "
                f"placeholder='Tìm mã, tên, @username hoặc Telegram ID'></label>"
-               f"<input type='hidden' name='buyer' value='{escape(buyer)}'>"
-               f"<select name='state' aria-label='Trạng thái'><option value=''>Mọi trạng thái</option>{options}</select>")
-    filters = {"q": term, "state": state, "buyer": buyer}
-    shortcuts = ""
-    if section == "orders":
-        filters["limit"] = page_size
-        size_options = "".join(f"<option{' selected' if size == page_size else ''}>{size}</option>" for size in ORDER_PAGE_SIZES)
-        download = escape(urlencode(filters | {"page": page, "export": "csv"}))
-        control += (f"<label class='page-limit'>Giới hạn <select name='limit'>{size_options}</select></label>"
-                    f"<a class='outline-button' href='/orders?{download}'>Tải CSV trang này</a>"
-                    f"<a class='outline-button' href='/orders?{escape(urlencode(filters | {'page': page}))}'>Làm mới</a>")
-        counts = dict(orders.db.execute(f"""
-            SELECT t.state, count(*) FROM bank_orders AS t LEFT JOIN bot_customers AS c ON c.user_id=t.buyer
-            {base_where} GROUP BY t.state
-        """, base_params).fetchall())
-        quick_states = (("", "Tất cả đơn"), ("pending", "Chờ chuyển khoản"), ("paid", "Chờ giao"),
-                        ("fulfilled", "Đã giao"), ("review", "Cần đối soát"), ("refunded", "Đã hoàn ví"))
-        buttons = []
-        for key, label in quick_states:
-            url = escape(urlencode(filters | {"state": key}))
-            active = " aria-current='true'" if key == state else ""
-            count = counts.get(key, 0) if key else sum(counts.values())
-            buttons.append(f"<a class='outline-button' href='/orders?{url}'{active}>{label}"
-                           f"<span class='chip-count'>{count}</span></a>")
-        shortcuts = f"<nav class='related-tabs order-shortcuts' aria-label='Lọc nhanh đơn hàng'>{' '.join(buttons)}</nav>"
-    control += f"<button>Lọc</button>{clear}</form>"
+               f"<input type='hidden' name='buyer' value='{escape(buyer)}'><input type='hidden' name='view' value='{view}'>"
+               f"<label class='page-limit'>Trạng thái <select name='state'><option value=''>Tất cả</option>{options}</select></label>")
+    filters = {"q": term, "state": state, "buyer": buyer, "view": view, "limit": page_size}
+    size_options = "".join(f"<option{' selected' if size == page_size else ''}>{size}</option>" for size in ORDER_PAGE_SIZES)
+    download = escape(urlencode(filters | {"page": page, "export": "csv"}))
+    control += (f"<label class='page-limit'>Giới hạn <select name='limit'>{size_options}</select></label>"
+                f"<button>Lọc</button><a class='outline-button' href='/orders?{download}'>Tải xuống</a>"
+                f"<a class='outline-button' href='/orders?{escape(urlencode(filters | {'page': page}))}'>Làm mới</a>{clear}</form>")
     links = []
     for target, label, show in ((page - 1, "Trang trước", page > 1), (page + 1, "Trang sau", len(result) > page_size)):
         if show:
@@ -192,22 +183,19 @@ def transactions_page(orders, section, query, *, export=False):
         label = f"<strong>{escape(customer['display_name'])}</strong> · " if customer and customer["display_name"] else ""
         scope = (f"<section class='panel customer-scope'><p>{label}Telegram ID <code>{buyer}</code></p>"
                  + customer_activity_links(buyer, profile=customer is not None, active=section) + "</section>")
-    elif section == "wallet":
-        scope = ("<nav class='related-tabs page-actions' aria-label='Thao tác ví'>"
-                 "<a class='outline-button' href='/visitors#adjust-wallet'>Điều chỉnh ví</a>"
-                 "<a class='outline-button' href='/sepay'>Đối soát SePay</a></nav>")
-    empty = {"orders": "Chưa có đơn hàng.", "wallet": "Chưa có yêu cầu nạp ví."}[section] if not clear else "Không có giao dịch phù hợp."
+    empty = "Không có đơn hàng phù hợp." if clear else "Chưa có đơn hàng."
     body = table_html(columns, (transaction_cells(row, section, states) for row in result[:page_size]),
                       empty=empty, kind=section) + pager
-    return page_heading(title) + scope + management_panel(panel_title, body, controls=control, summary=shortcuts + summary)
+    return (page_heading(title, "Danh sách đơn hàng được tạo từ bot Telegram của bạn.") + order_tabs(orders.db, view) + scope
+            + management_panel(panel_title, body, controls=control, summary=summary))
 
 
 def order_details(row, *, message=""):
     paid = -row["wallet_debit"] if row["wallet_debit"] is not None else row["received_amount"]
     method = "Ví Telegram" if row["wallet_debit"] is not None else "SePay"
     info = details_html((
-        ("Khách hàng", customer_html(row, "wallet", profile=True)),
-        ("Sản phẩm", escape(row["title"])),
+        ("Khách hàng", customer_html(row, "orders", profile=True)),
+        ("Sản phẩm", escape(row["title"]) + customer_inputs(row)),
         ("Số lượng", row["quantity"]),
         ("Trạng thái", state_label(row["state"], STATES)),
         ("Tổng đơn", vnd(row["amount"])),
