@@ -13,20 +13,24 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from app.services.payments.sepay import Sepay
 from app.services.payments.sepay_orders import BankOrders, VN_TIME
 from app.services.shop import ShopStore
-from app.services.supplier import sale_cost
+from app.services.supplier import CatalogError, fetch_balance, sale_cost
 
 from .. import ROOT, read_config
-from ..auth import AdminAuth, session_cookie, session_from_cookie
-from ..bot_config import BOT_DATABASE, BotConfiguration, BotConfigurationError, CONFIG_TABS
-from ..tenants import TenantBots
-from .catalog import product_table, read_catalog
-from .layout import (CUSTOMER_ID, FORM_TOKEN, LOGIN_TOKEN, admin_shell, date_label, document, management_panel,
-                     metric, metric_strip, page_heading)
-from .orders import (ATTENTION_STATES, ORDER_CODE, ORDER_EXTRA, ORDER_JOIN, SECTIONS, order_details,
+from ..auth import USERNAME, AdminAuth, add_user, password_hash, session_cookie, session_from_cookie
+from ..bot_config import CONFIG_TABS, DEFAULT_ON, BotConfiguration, BotConfigurationError
+from ..tenants import registry_from_config
+from .accounts import ACCOUNT_PATH, account_page, accounts_page, workspaces
+from .catalog import open_catalog, product_table, read_catalog
+from .layout import (ADMIN_NAVIGATION, CUSTOMER_ID, FORM_TOKEN, LOGIN_TOKEN, admin_shell, date_label, document,
+                     management_panel, metric, metric_strip, page_heading)
+from .orders import (ATTENTION_STATES, CANCEL_PATH, ORDER_CODE, ORDER_EXTRA, ORDER_JOIN, SECTIONS, order_details,
                      transactions_page)
 from .revenue import revenue_page
 from .sepay_page import sepay_page
-from .wallet import ADJUSTMENT_REFERENCE, CUSTOMER_PATH, conversion_preview, visitor_details, visitors_page
+from .tools import (BROADCAST_BODY, MAX_PHOTO, UNPIN_PATH, WARRANTY_PATH, assets_page, broadcast_page, image_type,
+                    notifications_page, parse_broadcast, telegram_photo, warranty_page)
+from .wallet import (ADJUSTMENT_REFERENCE, BLOCK_PATH, CUSTOMER_PATH, conversion_preview, visitor_details,
+                     visitors_json, visitors_page)
 
 PORT = 4194
 
@@ -68,11 +72,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def select_workspace(self, account):
         self.account = account
-        self.tenant = None if account.is_admin else self.server.tenants.find(account.username)
+        # SHOP_OWNER signs in to the bot that SHOP_DATABASE belongs to; the operator account only manages accounts.
+        self.primary = not account.is_admin and account.username == getattr(self.server, "shop_owner", "")
+        self.tenant = None if account.is_admin or self.primary else self.server.tenants.find(account.username)
+
+    @property
+    def has_shop(self):
+        return self.primary or self.tenant is not None
 
     @property
     def database(self):
-        if self.account.is_admin:
+        if self.primary:
             return self.server.database
         return self.tenant.database
 
@@ -80,7 +90,7 @@ class Handler(BaseHTTPRequestHandler):
         return BotConfiguration(self.database, managed=self.tenant is not None)
 
     def workspace_name(self):
-        if self.account.is_admin:
+        if self.primary:
             return getattr(self.server, "shop_name", "GoKu Shop"), getattr(self.server, "bot_username", "")
         if self.tenant is None:
             return self.account.username, ""
@@ -91,18 +101,83 @@ class Handler(BaseHTTPRequestHandler):
         return name or f"@{self.tenant.username}", self.tenant.username
 
     def page(self, content, code=200):
+        if self.account.is_admin:
+            self.send_html(admin_shell(content, "/", "GoKu Shop", "", navigation=ADMIN_NAVIGATION,
+                                       role="Quản trị hệ thống"), code)
+            return
         active = "/" + urlsplit(self.path).path.split("/")[1]
         if active == "/products":
             active = "/"
         name, username = self.workspace_name()
-        onboarding = not self.account.is_admin and self.tenant is None
-        attention = 0
+        onboarding = not self.has_shop
+        attention = {}
         if not onboarding and self.database.is_file():
             marks = ",".join("?" * len(ATTENTION_STATES))
             with closing(ShopStore(self.database)) as store:
-                attention = BankOrders(store).db.execute(
+                attention["/orders"] = BankOrders(store).db.execute(
                     f"SELECT count(*) FROM bank_orders WHERE state IN ({marks})", ATTENTION_STATES).fetchone()[0]
+                attention["/warranty"] = store.db.execute(
+                    "SELECT count(*) FROM warranty_requests WHERE state='open'").fetchone()[0]
+            with closing(open_catalog(self.database)) as catalog:
+                attention["/notifications"] = catalog.unseen()
         self.send_html(admin_shell(content, active, name, username, onboarding=onboarding, attention=attention), code)
+
+    def entries(self, only=None):
+        server = self.server
+        return workspaces(server.tenants, getattr(server, "shop_owner", ""),
+                          (server.database, getattr(server, "bot_username", "")), only)
+
+    def admin_get(self, path, query):
+        saved = query.get("saved", [""])[0]
+        match = ACCOUNT_PATH.fullmatch(path)
+        if path == "/":
+            self.page(accounts_page(self.entries()))
+        elif match and not match[2] and (entry := self.entries(match[1])):
+            self.page(account_page(entry[0], saved=saved))
+        else:
+            self.page("<h1>Không tìm thấy trang</h1><p><a href='/'>Về Người dùng</a></p>", 404)
+
+    def admin_post(self, path, fields):
+        registry = self.server.tenants
+        password = fields.get("password", [""])[0]
+        error = "" if 8 <= len(password) <= 256 else "Mật khẩu cần từ 8 đến 256 ký tự."
+        if path == "/users":
+            username = fields.get("username", [""])[0].strip()
+            if not USERNAME.fullmatch(username):
+                error = "Tên đăng nhập chỉ gồm chữ không dấu, số, dấu chấm, gạch dưới hoặc gạch ngang, tối đa 64 ký tự."
+            if not error:
+                try:
+                    add_user(registry, username, password_hash(password), self.server.auth.admin.username)
+                except ValueError as failure:
+                    error = str(failure)
+            if error:
+                self.page(accounts_page(self.entries(), error=error, username=username), 400)
+            else:
+                self.redirect(f"/users/{username}?saved=created")
+            return
+        match = ACCOUNT_PATH.fullmatch(path)
+        entry = self.entries(match[1]) if match and match[2] else []
+        if not entry:
+            self.send_error(404)
+            return
+        entry, action = entry[0], fields.get("action", [""])[0]
+        username = entry["username"]
+        if match[2] == "password":
+            if error:
+                self.page(account_page(entry, error=error), 400)
+                return
+            registry.update_account(username, verifier=password_hash(password))
+            saved = "password"
+        elif match[2] == "lock" and action in {"lock", "unlock"}:
+            registry.update_account(username, locked=action == "lock")
+            saved = action
+        elif match[2] == "bot" and action in {"start", "stop"} and entry["tenant"]:
+            registry.set_enabled(username, action == "start")
+            saved = action
+        else:
+            self.send_error(400)
+            return
+        self.redirect(f"/users/{username}?saved={saved}")
 
     def usdt_rate(self):
         config = self.bot_configuration()
@@ -111,6 +186,49 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, UnicodeError):
             value = ""
         return int(value) if re.fullmatch(r"[1-9][0-9]{0,8}", value) else None
+
+    def bot_value(self, key):
+        config = self.bot_configuration()
+        try:
+            return config.read().get(key, "") if config.available else ""
+        except (OSError, UnicodeError):
+            return ""
+
+    def supplier_balance(self):
+        key = self.bot_value("CANBOSO_API_KEY")
+        if not key:
+            return "Chưa có khóa nguồn hàng trong Cấu hình bot › Nguồn hàng."
+        try:
+            return fetch_balance(key)
+        except CatalogError as error:
+            return str(error)
+
+    def warranty_photo(self, store, code):
+        row = store.db.execute("SELECT photo FROM warranty_requests WHERE code=?", (code,)).fetchone()
+        if row is None or not row["photo"]:
+            self.send_error(404)
+            return
+        token = self.bot_value("BOT_TOKEN")
+        try:
+            if not token:
+                raise ValueError
+            body, kind = telegram_photo(token, row["photo"])
+        except (OSError, ValueError):
+            self.page("<h1>Không tải được ảnh từ Telegram</h1><p><a href='/warranty'>Về Bảo hành</a></p>", 502)
+            return
+        self.send_download(body, kind)
+
+    def send_download(self, body, content_type, filename=None):
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        if filename:
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def send_html(self, html, code=200):
         body = html.encode("utf-8")
@@ -203,7 +321,7 @@ class Handler(BaseHTTPRequestHandler):
                 placeholder = "Đã lưu · để trống để giữ nguyên" if value else "Chưa thiết lập"
                 control = f"<input type='password' name='{key}' autocomplete='new-password' maxlength='{limit}' placeholder='{placeholder}'>"
             elif kind == "checkbox":
-                default_on = key == "CATALOG_BRAND_LOGOS" and key not in values
+                default_on = key in DEFAULT_ON and key not in values
                 checked = " checked" if value == "1" or default_on else ""
                 inputs.append(f"<label class='config-checkbox'><input type='checkbox' name='{key}' value='1'{checked}> {field_label}</label>")
                 continue
@@ -243,7 +361,7 @@ class Handler(BaseHTTPRequestHandler):
             "telegram": "Token từ BotFather là trường duy nhất cần thiết để kết nối bot với Telegram.",
             "sepay": "Nhập mã ngân hàng và số tài khoản dùng để tạo QR. UUID và token dùng để đối soát giao dịch SePay.",
             "binance": "Dùng khóa có quyền đọc. Khi bật BEP20, bot lấy địa chỉ nhận từ chính tài khoản Binance đã kết nối.",
-            "canboso": "Mỗi cửa hàng đồng bộ danh mục với khóa Canboso của chính tài khoản đó.",
+            "supplier": "Mỗi cửa hàng đồng bộ danh mục với khóa nguồn hàng của chính tài khoản đó.",
         }
         verify_link = "<a class='outline-button' href='/bot-config?verify=1'>Kiểm tra Telegram</a>" if tab == "telegram" else ""
         form = (f"<p class='context'>{notes[tab]}</p><form method='post' action='/bot-config?tab={tab}' class='config-form'>"
@@ -273,7 +391,10 @@ class Handler(BaseHTTPRequestHandler):
         if target.path == "/account":
             self.redirect("/" if account.is_admin else "/bot-config")
             return
-        if not account.is_admin and self.tenant is None:
+        if account.is_admin:
+            self.admin_get(target.path, query)
+            return
+        if not self.has_shop:
             if target.path == "/bot-config":
                 self.bot_setup_page()
             else:
@@ -288,13 +409,33 @@ class Handler(BaseHTTPRequestHandler):
                                  verify=tab == "telegram" and query.get("verify") == ["1"])
             return
         if target.path == "/sepay":
-            fallback = self.server.sepay if self.account.is_admin else Sepay("", "")
+            fallback = self.server.sepay if self.primary else Sepay("", "")
             self.page(sepay_page(self.bot_configuration().sepay() or fallback))
             return
         with closing(ShopStore(self.database)) as store:
             orders = BankOrders(store)
             if target.path == "/visitors":
-                self.page(visitors_page(orders, query, rate=self.usdt_rate()))
+                if query.get("export") == ["json"]:
+                    self.send_download(visitors_json(orders, query).encode("utf-8"), "application/json; charset=utf-8",
+                                       "nguoi-dung.json")
+                else:
+                    self.page(visitors_page(orders, query, rate=self.usdt_rate()))
+                return
+            if target.path == "/warranty":
+                self.page(warranty_page(store, query))
+                return
+            if (match := WARRANTY_PATH.fullmatch(target.path)) and match[2]:
+                self.warranty_photo(store, match[1])
+                return
+            if target.path == "/broadcast":
+                self.page(broadcast_page(store, query))
+                return
+            if target.path == "/notifications":
+                with closing(open_catalog(self.database)) as catalog:
+                    self.page(notifications_page(catalog))
+                return
+            if target.path == "/assets":
+                self.page(assets_page(orders, datetime.now(VN_TIME), self.supplier_balance()))
                 return
             if target.path == "/revenue":
                 self.page(revenue_page(orders, query, datetime.now(VN_TIME)))
@@ -310,15 +451,7 @@ class Handler(BaseHTTPRequestHandler):
                 export = target.path == "/orders" and query.get("export") == ["csv"]
                 content = transactions_page(orders, target.path[1:], query, export=export)
                 if export:
-                    body = content.encode("utf-8-sig")
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/csv; charset=utf-8")
-                    self.send_header("Content-Disposition", 'attachment; filename="don-hang.csv"')
-                    self.send_header("Cache-Control", "no-store")
-                    self.send_header("X-Content-Type-Options", "nosniff")
-                    self.send_header("Content-Length", str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
+                    self.send_download(content.encode("utf-8-sig"), "text/csv; charset=utf-8", "don-hang.csv")
                 else:
                     self.page(content)
                 return
@@ -345,10 +478,10 @@ class Handler(BaseHTTPRequestHandler):
                           for product in products)
             message = "<p class='notice' role='status'>Đã lưu thiết lập sản phẩm.</p>" if query.get("saved") == ["1"] else ""
             summary = metric_strip("Tình trạng danh mục",
-                                   metric("Gói Canboso", f"{len(products):,}".replace(",", "."), "grid", "tone-green"),
+                                   metric("Gói nguồn hàng", f"{len(products):,}".replace(",", "."), "grid", "tone-green"),
                                    metric("Gói đang bán", f"{on_sale:,}".replace(",", "."), "stock", "tone-gold"),
                                    metric("Cập nhật gần nhất · GMT+7", snapshot, "clock", "tone-blue"))
-            self.page(page_heading("Sản phẩm", "Giá và tồn kho cập nhật từ Canboso.")
+            self.page(page_heading("Sản phẩm", "Giá và tồn kho cập nhật từ nguồn hàng.")
                       + message + summary + product_table(products, orders, offers, term, brand))
 
     def do_POST(self):
@@ -364,14 +497,17 @@ class Handler(BaseHTTPRequestHandler):
             return
         if account:
             self.select_workspace(account)
-            if not account.is_admin and self.tenant is None and target.path not in {"/bot-connect", "/logout"}:
+            if not account.is_admin and not self.has_shop and target.path not in {"/bot-connect", "/logout"}:
                 self.send_error(403)
                 return
         csrf = LOGIN_TOKEN if login else FORM_TOKEN
+        if target.path == "/broadcast" and account and self.has_shop:
+            self.save_broadcast()
+            return
         config_request = target.path == "/bot-config"
         try:
             length = int(self.headers.get("Content-Length", 0))
-            if not 1 <= length <= (16_384 if config_request else 2048):
+            if not 1 <= length <= (16_384 if config_request or WARRANTY_PATH.fullmatch(target.path) else 2048):
                 raise ValueError
             fields = parse_qs(self.rfile.read(length).decode("utf8"), keep_blank_values=True,
                               max_num_fields=12 if config_request else 8)
@@ -398,14 +534,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.redirect(destination if account.is_admin else "/bot-config",
                               cookie=session_cookie(token, secure=bool(self.public_origin)))
             else:
-                error = "Thử đăng nhập lại sau 30 giây." if status == 429 else "Tên đăng nhập hoặc mật khẩu chưa đúng."
+                error = {429: "Thử đăng nhập lại sau 30 giây.", 403: "Tài khoản đã bị khóa. Liên hệ quản trị viên."}.get(
+                    status, "Tên đăng nhập hoặc mật khẩu chưa đúng.")
                 self.login_page(destination, status, error)
             return
         if target.path == "/logout":
             self.server.auth.logout(current)
             self.redirect("/login", cookie=session_cookie("", secure=bool(self.public_origin)))
             return
-        if target.path == "/bot-connect" and not self.account.is_admin and self.tenant is None:
+        if self.account.is_admin:
+            self.admin_post(target.path, fields)
+            return
+        if target.path == "/bot-connect" and not self.has_shop:
             tokens = fields.get("token", [])
             try:
                 if len(tokens) != 1:
@@ -443,6 +583,32 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/products":
             self.save_product(fields)
             return
+        if match := CANCEL_PATH.fullmatch(target.path):
+            with closing(ShopStore(self.database)) as store:
+                cancelled = BankOrders(store).request_cancel(match[1])
+            if cancelled:
+                self.redirect(f"/orders/{match[1]}#cancel")
+            else:
+                self.page("<h1>Đơn này không còn hủy được</h1><p>Đơn đã giao, đang giao hoặc đã hủy.</p>"
+                          f"<p><a href='/orders/{match[1]}'>Xem lại đơn</a></p>", 409)
+            return
+        if match := BLOCK_PATH.fullmatch(target.path):
+            self.save_block(int(match[1]), fields)
+            return
+        if match := WARRANTY_PATH.fullmatch(target.path):
+            if not match[2]:
+                self.save_warranty_reply(match[1], fields)
+                return
+        if match := UNPIN_PATH.fullmatch(target.path):
+            with closing(ShopStore(self.database)) as store:
+                store.request_unpin(int(match[1]))
+            self.redirect("/broadcast?saved=unpin")
+            return
+        if target.path == "/notifications":
+            with closing(open_catalog(self.database)) as catalog:
+                catalog.mark_seen()
+            self.redirect("/notifications")
+            return
         if target.path == "/visitors":
             buyer = fields.get("buyer", [""])[0]
             if not CUSTOMER_ID.fullmatch(buyer):
@@ -462,6 +628,60 @@ class Handler(BaseHTTPRequestHandler):
         if cookie is not None:
             self.send_header("Set-Cookie", cookie)
         self.end_headers()
+
+    def save_block(self, buyer, fields):
+        action = fields.get("action", [""])[0]
+        if action not in {"block", "unblock"}:
+            self.send_error(400)
+            return
+        with closing(ShopStore(self.database)) as store:
+            if store.db.execute("SELECT 1 FROM bot_customers WHERE user_id=?", (buyer,)).fetchone() is None:
+                self.page("<h1>Không tìm thấy người dùng</h1>", 404)
+                return
+            store.set_blocked(buyer, action == "block")
+        self.redirect("/visitors?view=blocked" if fields.get("back") == ["list"] else f"/visitors/{buyer}")
+
+    def save_warranty_reply(self, code, fields):
+        reply = fields.get("reply", [""])[0].replace("\r\n", "\n").strip()
+        with closing(ShopStore(self.database)) as store:
+            if not 1 <= len(reply) <= 1000:
+                self.page(warranty_page(store, {}, error="Nhập nội dung trả lời từ 1 đến 1000 ký tự."), 400)
+            elif not store.resolve_warranty(code, reply):
+                self.page(warranty_page(store, {}, error="Yêu cầu này đã được xử lý hoặc không tồn tại."), 409)
+            else:
+                self.redirect("/warranty?saved=1")
+
+    def save_broadcast(self):
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            if not 1 <= length <= BROADCAST_BODY:
+                raise ValueError
+            fields = parse_broadcast(self.headers.get("Content-Type", ""), self.rfile.read(length))
+        except ValueError:
+            self.page("<h1>Dữ liệu biểu mẫu chưa hợp lệ</h1><p>Ảnh tối đa 5 MB.</p><p><a href='/broadcast'>Quay lại</a></p>", 400)
+            return
+        if fields.get("csrf") != FORM_TOKEN:
+            self.send_error(403)
+            return
+        text = fields.get("text", "").replace("\r\n", "\n").strip()
+        photo = fields.get("photo") or None
+        limit = 1024 if photo else 4096
+        error = ""
+        if photo is not None and (len(photo) > MAX_PHOTO or image_type(photo) is None):
+            error = "Ảnh phải là JPG hoặc PNG, tối đa 5 MB."
+        elif not text:
+            error = "Nhập nội dung thông báo."
+        elif len(text.encode("utf-16-le")) // 2 > limit:  # Telegram counts UTF-16 code units
+            error = f"Nội dung dài quá {limit} ký tự" + (" khi kèm ảnh." if photo else ".")
+        with closing(ShopStore(self.database)) as store:
+            if not error and store.db.execute("SELECT 1 FROM broadcasts WHERE text=? AND created>?",
+                                              (text, int(time()) - 60)).fetchone():
+                error = "Thông báo giống hệt vừa được tạo trong 1 phút qua."
+            if error:
+                self.page(broadcast_page(store, {}, error=error, text=text), 400)
+                return
+            store.create_broadcast(text, photo, fields.get("pin") == "1")
+        self.redirect("/broadcast?saved=1")
 
     def save_wallet_adjustment(self, buyer, fields, *, list_query=None):
         action = fields.get("action", [""])[0]
@@ -548,7 +768,7 @@ class Handler(BaseHTTPRequestHandler):
             self.page("<h1>Không tìm thấy sản phẩm</h1><p><a href='/'>Về danh mục</a></p>", 409)
             return
         with closing(ShopStore(self.database)) as store:
-            BankOrders(store).save_offer(product_id, sale_cost(product) or 0, cap)
+            BankOrders(store).save_offer(product_id, sale_cost(product) or 0, cap, fields.get("featured") == ["1"])
         query = parse_qs(fields.get("return", [""])[0])
         location = "/?" + urlencode({"saved":"1", "q":query.get("q",[""])[0], "brand":query.get("brand",[""])[0]})
         self.redirect(location)
@@ -560,13 +780,12 @@ def main():
     database = (ROOT / Path(configured).expanduser()).resolve() if configured else None
     if database is None or not database.is_file():
         raise SystemExit("Điền đường dẫn SQLite của bot vào SHOP_DATABASE trong .env.")
+    tenants = registry_from_config(values)
     try:
-        auth = AdminAuth.from_config(values)
+        auth = AdminAuth.from_config(values, tenants)
     except ValueError as error:
         raise SystemExit(str(error)) from None
-    tenant_root = (ROOT / Path(values.get("TENANT_ROOT") or "data/tenants").expanduser()).resolve()
-    primary = BOT_DATABASE.fullmatch(database.name)
-    tenants = TenantBots(tenant_root, primary_bot_id=primary[1] if primary else "")
+    shop_owner = values.get("SHOP_OWNER", "").strip()
     public_origin = values.get("PUBLIC_WEB_ORIGIN", "").strip()
     if public_origin and not re.fullmatch(r"https://[a-z0-9.-]+(?::[0-9]{1,5})?", public_origin):
         raise SystemExit("Địa chỉ công khai phải là URL HTTPS không có đường dẫn.")
@@ -580,7 +799,7 @@ def main():
 
     def workspace(server, auth, origin=""):
         server.auth, server.tenants, server.shop_name, server.public_origin = auth, tenants, shop_name, origin
-        server.database, server.bot_username, server.sepay = database, bot_username, sepay
+        server.database, server.bot_username, server.sepay, server.shop_owner = database, bot_username, sepay, shop_owner
 
     with ExitStack() as stack:
         server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", PORT), Handler))
@@ -588,7 +807,7 @@ def main():
         if public_origin:
             # One public site for everyone: the account decides between operator and shop workspace.
             endpoint = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", PUBLIC_PORT), Handler))
-            workspace(endpoint, AdminAuth.from_config(values, public=True), public_origin)
+            workspace(endpoint, AdminAuth.from_config(values, tenants, public=True), public_origin)
             thread = Thread(target=endpoint.serve_forever, daemon=True)
             thread.start()
             stack.callback(thread.join)

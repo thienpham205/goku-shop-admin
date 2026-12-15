@@ -8,9 +8,9 @@ from urllib.parse import urlencode
 
 from app.services.payments.binance import BINANCE_CHANNELS, usdt_label
 from app.bot.navigation import search_text
-from app.services.payments.sepay_orders import STATES, TOPUP_STATES
+from app.services.payments.sepay_orders import CANCELLABLE, STATES, TOPUP_STATES
 
-from .layout import (CUSTOMER_ID, PAGE_SIZE, customer_activity_links, customer_html, date_label,
+from .layout import (CUSTOMER_ID, FORM_TOKEN, PAGE_SIZE, customer_activity_links, customer_html, date_label,
                      details_html, icon, management_panel, metric, metric_strip, optional_vnd, page_heading,
                      state_label, table_html, vnd)
 
@@ -21,6 +21,9 @@ ATTENTION_STATES = ("paid", "awaiting_supplier_funds", "review")
 
 
 ORDER_CODE = re.compile(r"TMS[0-9A-F]{12}")
+
+
+CANCEL_PATH = re.compile(r"/orders/(TMS[0-9A-F]{12})/cancel")
 
 
 ORDER_EXTRA = """, debit.delta AS wallet_debit"""
@@ -62,7 +65,14 @@ def transaction_cells(row, section, states):
         method = "Ví Telegram" if row["wallet_debit"] is not None else "SePay"
         payment = f"<strong class='number'>{optional_vnd(paid)}</strong><small>{method} · {date_label(row['paid_at'])}</small>"
         delivery = "Đã giao" if row["state"] == "fulfilled" else "Chưa giao"
-        details = f"<div class='order-delivery'><small>{delivery}</small><a class='outline-button' href='/orders/{code}'>Xem chi tiết</a></div>"
+        cancel = ""
+        if row["state"] in CANCELLABLE:
+            if row["cancel_requested"]:
+                delivery = "Đang hủy"
+            else:
+                cancel = f"<a class='outline-button' href='/orders/{code}#cancel'>Hủy đơn</a>"
+        details = (f"<div class='order-delivery'><small>{delivery}</small>"
+                   f"<a class='outline-button' href='/orders/{code}'>Xem chi tiết</a>{cancel}</div>")
         return (identifier, escape(row["title"]), row["quantity"], f"<span class='number'>{vnd(row['amount'])}</span>",
                 customer_html(row, "wallet", profile=True), state, payment, details)
     is_crypto = row["channel"] in BINANCE_CHANNELS
@@ -192,7 +202,7 @@ def transactions_page(orders, section, query, *, export=False):
     return page_heading(title) + scope + management_panel(panel_title, body, controls=control, summary=shortcuts + summary)
 
 
-def order_details(row):
+def order_details(row, *, message=""):
     paid = -row["wallet_debit"] if row["wallet_debit"] is not None else row["received_amount"]
     method = "Ví Telegram" if row["wallet_debit"] is not None else "SePay"
     info = details_html((
@@ -206,13 +216,23 @@ def order_details(row):
         ("Thời gian tạo", date_label(row["created"])),
         ("Thời gian nhận tiền", date_label(row["paid_at"])),
         ("Mã giao dịch", escape(row["transaction_id"] or "—")),
-        ("Mã đơn Canboso", escape(row["provider_code"] or "—")),
+        ("Mã đơn nguồn hàng", escape(row["provider_code"] or "—")),
     ))
     delivery = "<p>Chưa có dữ liệu bàn giao.</p>"
     if row["state"] == "fulfilled" and row["delivery"]:
         delivery = (f"<p>{'Đã gửi qua Telegram.' if row['notified'] else 'Đang chờ gửi qua Telegram.'}</p>"
                     f"<pre>{escape(row['delivery'])}</pre>")
+    cancel = ""
+    if row["state"] in CANCELLABLE:
+        if row["cancel_requested"]:
+            body = "<p>Đã gửi yêu cầu hủy. Bot đang chạy sẽ hủy đơn trong vài giây.</p>"
+        else:
+            effect = (f"Bot sẽ hoàn {vnd(paid)} vào ví Telegram của khách và báo cho khách." if paid
+                      else "Đơn chưa nhận tiền sẽ chuyển sang Đã hết hạn.")
+            body = (f"<p>{effect}</p><form method='post' action='/orders/{escape(row['code'])}/cancel'>"
+                    f"<input type='hidden' name='csrf' value='{FORM_TOKEN}'><button>Hủy đơn này</button></form>")
+        cancel = f"<section class='panel' id='cancel'><h2>Hủy đơn</h2>{body}</section>"
     return ("<a class='back-link' href='/orders'>← Đơn hàng</a>"
-            + page_heading(f"Đơn {escape(row['code'])}")
-            + f"<section class='panel'>{info}</section><section class='panel'><h2>Bàn giao</h2>{delivery}</section>")
+            + page_heading(f"Đơn {escape(row['code'])}") + message
+            + f"<section class='panel'>{info}</section>{cancel}<section class='panel'><h2>Bàn giao</h2>{delivery}</section>")
 

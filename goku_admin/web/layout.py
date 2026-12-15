@@ -35,9 +35,19 @@ NAVIGATION = (
     ("/orders", "Đơn hàng", "receipt"),
     ("/wallet", "Nạp ví", "deposit"),
     ("/visitors", VISITORS_TITLE, "person"),
+    ("/warranty", "Bảo hành", "shield"),
+    ("/broadcast", "Gửi thông báo", "send"),
+    ("/notifications", "Biến động nguồn hàng", "bell"),
     ("/revenue", "Doanh thu", "chart"),
+    ("/assets", "Tài sản", "safe"),
     ("/sepay", "Tiền vào SePay", "bank"),
 )
+
+
+ADMIN_NAVIGATION = (("/", "Người dùng", "person"),)
+
+
+BADGES = {"/orders": "đơn cần xử lý", "/warranty": "yêu cầu bảo hành đang mở", "/notifications": "biến động chưa xem"}
 
 
 def icon(name):
@@ -52,13 +62,19 @@ def document(title, content):
             f"<title>{escape(title)}</title><style>{STYLES}</style></head><body>{content}</body></html>")
 
 
-def admin_shell(content, active, shop_name, bot_username, *, onboarding=False, attention=0):
-    title = next((label for path, label, _ in NAVIGATION if path == active), "Quản trị")
-    badge = (f"<b class='nav-badge' aria-label='{attention} đơn cần xử lý'>{attention}</b>" if attention else "")
+def admin_shell(content, active, shop_name, bot_username, *, onboarding=False, attention=None,
+                navigation=NAVIGATION, role="Quản trị cửa hàng"):
+    title = next((label for path, label, _ in navigation if path == active), "Quản trị")
+    counts = attention or {}
+
+    def badge(path):
+        count = counts.get(path, 0)
+        return f"<b class='nav-badge' aria-label='{count} {BADGES[path]}'>{count}</b>" if count else ""
+
     links = "".join(
         f"<a href='{path}'" + (" aria-current='page'" if path == active else "") + f">{icon(symbol)}{label}"
-        + (badge if path == "/orders" else "") + "</a>"
-        for path, label, symbol in NAVIGATION
+        + badge(path) + "</a>"
+        for path, label, symbol in navigation
         if not onboarding or path == "/bot-config"
     )
     bot = ""
@@ -71,7 +87,7 @@ def admin_shell(content, active, shop_name, bot_username, *, onboarding=False, a
               f"<input type='hidden' name='csrf' value='{FORM_TOKEN}'><button>Đăng xuất</button></form>")
     body = ("<a class='skip-link' href='#content'>Đến nội dung</a><div class='workspace'>"
             f"<aside class='sidebar'><a class='brand' href='/'><span class='brand-mark' aria-hidden='true'>{initial}</span>"
-            f"<span><strong>{shop}</strong><small>Quản trị cửa hàng</small></span></a>"
+            f"<span><strong>{shop}</strong><small>{role}</small></span></a>"
             f"<nav aria-label='Quản trị'>{links}</nav><div class='sidebar-actions'>{bot}{logout}</div></aside>"
             f"<main id='content' class='content'>{content}</main></div>")
     return document(f"{title} · {shop_name}", body)

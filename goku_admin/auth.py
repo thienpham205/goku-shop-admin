@@ -12,11 +12,13 @@ import sys
 from threading import Lock
 from time import monotonic
 
-from . import ROOT
+from . import ROOT, read_config
 from .bot_config import parse_dotenv, update_dotenv
+from .tenants import registry_from_config
 
 
 COOKIE_NAME = "goku_admin_session"
+USERNAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 ITERATIONS = 600_000
 SESSION_IDLE = 30 * 60
 SESSION_LIFETIME = 8 * 60 * 60
@@ -49,13 +51,14 @@ class WebAccount:
     salt: bytes
     digest: bytes
     is_admin: bool
+    locked: bool = False
 
     @classmethod
-    def from_hash(cls, username, verifier, *, is_admin=False):
-        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", username) or not re.fullmatch(r"[0-9a-f]{32}\$[0-9a-f]{64}", verifier):
+    def from_hash(cls, username, verifier, *, is_admin=False, locked=False):
+        if not USERNAME.fullmatch(username) or not re.fullmatch(r"[0-9a-f]{32}\$[0-9a-f]{64}", verifier):
             raise ValueError("Tên đăng nhập hoặc mã băm mật khẩu chưa hợp lệ.")
         salt, digest = verifier.split("$")
-        return cls(username, bytes.fromhex(salt), bytes.fromhex(digest), is_admin)
+        return cls(username, bytes.fromhex(salt), bytes.fromhex(digest), is_admin, locked)
 
 
 def configured_users(values):
@@ -69,15 +72,11 @@ def configured_users(values):
 
 
 class AdminAuth:
-    def __init__(self, username, verifier, users=None, *, public=False):
+    def __init__(self, username, verifier, registry, *, public=False):
         if not verifier:
             raise ValueError("Hãy chạy python -m goku_admin.auth để cấp tài khoản quản trị.")
         self.admin = WebAccount.from_hash(username, verifier, is_admin=True)
-        users = users or {}
-        if username in users:
-            raise ValueError("Tài khoản người dùng trùng tên tài khoản quản trị.")
-        self.accounts = {name: WebAccount.from_hash(name, value) for name, value in users.items()}
-        self.accounts[username] = self.admin
+        self.registry = registry
         # Public sites throttle failed logins per account so one attacker cannot lock everyone out.
         self.public = public
         self.sessions = {}
@@ -86,16 +85,26 @@ class AdminAuth:
         self.throttle = {}
 
     @classmethod
-    def from_config(cls, values, *, public=False):
-        return cls(values.get("ADMIN_WEB_USERNAME") or "admin", values.get("ADMIN_WEB_PASSWORD_HASH", ""),
-                   configured_users(values), public=public)
+    def from_config(cls, values, registry, *, public=False):
+        username = values.get("ADMIN_WEB_USERNAME") or "admin"
+        users = configured_users(values)
+        if username in users:
+            raise ValueError("Tài khoản người dùng trùng tên tài khoản quản trị.")
+        registry.seed_accounts(users)  # accounts from older .env files; the registry is the source from now on
+        return cls(username, values.get("ADMIN_WEB_PASSWORD_HASH", ""), registry, public=public)
+
+    def lookup(self, username):
+        if username == self.admin.username:
+            return self.admin
+        row = self.registry.account(username)
+        return WebAccount.from_hash(username, row[0], locked=bool(row[1])) if row else None
 
     def login(self, username, password):
         if not self.login_lock.acquire(blocking=False):
             return "", 429
         try:
             now = monotonic()
-            account = self.accounts.get(username)
+            account = self.lookup(username)
             key = username if self.public and account else ""
             failures, retry_at = self.throttle.get(key, (0, 0))
             if now < retry_at:
@@ -107,6 +116,8 @@ class AdminAuth:
                 self.throttle[key] = (0, now + 30) if failures >= 5 else (failures, 0)
                 return "", 401
             self.throttle.pop(key, None)
+            if account.locked:
+                return "", 403
             token = token_urlsafe(32)
             with self.lock:
                 self.sessions = {key: session for key, session in self.sessions.items() if min(session[1:]) > now}
@@ -124,7 +135,13 @@ class AdminAuth:
                 return None
             account, absolute_expiry, _ = session
             self.sessions[token] = (account, absolute_expiry, now + SESSION_IDLE)
-            return account
+        if not account.is_admin:
+            # A locked account or a reset password ends sessions that are already open.
+            current = self.lookup(account.username)
+            if current is None or current.locked or current.digest != account.digest:
+                self.logout(token)
+                return None
+        return account
 
     def logout(self, token):
         with self.lock:
@@ -141,7 +158,7 @@ def provision():
     username = values.get("ADMIN_WEB_USERNAME") or "admin"
     password = token_urlsafe(24)
     verifier = password_hash(password)
-    AdminAuth(username, verifier)
+    WebAccount.from_hash(username, verifier, is_admin=True)
     credentials = ROOT / ".env.admin-login"
     fd = os.open(credentials, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
@@ -154,15 +171,11 @@ def provision():
     print("Thông tin đăng nhập đã được lưu trong .env.admin-login.")
 
 
-def add_user(dotenv, username, verifier):
-    stored = parse_dotenv(dotenv.read_text(encoding="utf-8-sig"))
-    users = configured_users(stored)
-    if username in users:
-        raise ValueError("Tài khoản người dùng đã tồn tại.")
-    users[username] = verifier
-    values = stored | {"ADMIN_WEB_USERS": json.dumps(users, separators=(",", ":"))}
-    AdminAuth.from_config(values)
-    update_dotenv(dotenv, {"ADMIN_WEB_USERS": values["ADMIN_WEB_USERS"]})
+def add_user(registry, username, verifier, admin_username):
+    WebAccount.from_hash(username, verifier)
+    if username == admin_username:
+        raise ValueError("Tài khoản người dùng trùng tên tài khoản quản trị.")
+    registry.add_account(username, verifier)
 
 
 if __name__ == "__main__":
@@ -173,9 +186,11 @@ if __name__ == "__main__":
         if not 1 <= len(password) <= 256 or password != getpass("Nhập lại mật khẩu: "):
             raise SystemExit("Mật khẩu chưa hợp lệ hoặc không khớp.")
         try:
-            add_user(ROOT / ".env", sys.argv[2], password_hash(password))
+            values = read_config()
+            add_user(registry_from_config(values), sys.argv[2], password_hash(password),
+                     values.get("ADMIN_WEB_USERNAME") or "admin")
         except (OSError, ValueError) as error:
             raise SystemExit(str(error)) from None
-        print("Đã cấp tài khoản chủ cửa hàng. Khởi động lại web để áp dụng.")
+        print("Đã cấp tài khoản chủ cửa hàng.")
     else:
         raise SystemExit("Cách dùng: python -m goku_admin.auth [add-user TÊN]")

@@ -5,8 +5,10 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import sqlite3
+from time import time
 
-from .bot_config import BOT_TOKEN, BotConfigurationError, telegram_identity
+from . import ROOT
+from .bot_config import BOT_DATABASE, BOT_TOKEN, BotConfigurationError, telegram_identity
 
 
 @dataclass(frozen=True)
@@ -40,6 +42,15 @@ class TenantBots:
                     username TEXT NOT NULL,
                     enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
                     status TEXT NOT NULL DEFAULT 'starting'
+                )
+            """)
+            # Web sign-in accounts live here, next to their bots, so the admin site can change them while running.
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS accounts (
+                    username TEXT PRIMARY KEY,
+                    verifier TEXT NOT NULL,
+                    locked INTEGER NOT NULL DEFAULT 0 CHECK (locked IN (0, 1)),
+                    created INTEGER NOT NULL
                 )
             """)
 
@@ -98,6 +109,32 @@ class TenantBots:
                     directory.rmdir()
                 raise
 
+    def account(self, username):
+        with closing(self.connect()) as db:
+            return db.execute("SELECT verifier, locked FROM accounts WHERE username=?", (username,)).fetchone()
+
+    def accounts(self):
+        with closing(self.connect()) as db:
+            return db.execute("SELECT username, locked, created FROM accounts ORDER BY created, username").fetchall()
+
+    def add_account(self, username, verifier):
+        try:
+            with closing(self.connect()) as db, db:
+                db.execute("INSERT INTO accounts VALUES (?, ?, 0, ?)", (username, verifier, int(time())))
+        except sqlite3.IntegrityError:
+            raise ValueError("Tài khoản người dùng đã tồn tại.") from None
+
+    def seed_accounts(self, users):
+        with closing(self.connect()) as db, db:
+            db.executemany("INSERT OR IGNORE INTO accounts VALUES (?, ?, 0, ?)",
+                           [(name, verifier, int(time())) for name, verifier in users.items()])
+
+    def update_account(self, username, *, verifier=None, locked=None):
+        with closing(self.connect()) as db, db:
+            return db.execute("""
+                UPDATE accounts SET verifier=coalesce(?, verifier), locked=coalesce(?, locked) WHERE username=?
+            """, (verifier, locked, username)).rowcount == 1
+
     def set_enabled(self, owner, enabled):
         with closing(self.connect()) as db, db:
             status = "starting" if enabled else "stopping"
@@ -108,3 +145,10 @@ class TenantBots:
         if tenant.status != status:
             with closing(self.connect()) as db, db:
                 db.execute("UPDATE tenants SET status=? WHERE owner=? AND enabled=?", (status, tenant.owner, tenant.enabled))
+
+
+def registry_from_config(values):
+    database = values.get("SHOP_DATABASE", "").strip()
+    primary = BOT_DATABASE.fullmatch(Path(database).name) if database else None
+    root = (ROOT / Path(values.get("TENANT_ROOT") or "data/tenants").expanduser()).resolve()
+    return TenantBots(root, primary_bot_id=primary[1] if primary else "")

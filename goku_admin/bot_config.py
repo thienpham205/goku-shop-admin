@@ -21,6 +21,8 @@ CONFIG_TABS = {
         ("SUPPORT_USERNAME", "Username hỗ trợ", "text", 33),
         ("ANNOUNCE_CHAT", "Kênh thông báo", "text", 33),
         ("CATALOG_BRAND_LOGOS", "Hiển thị logo thương hiệu tùy chỉnh", "checkbox", 1),
+        ("NOTIFY_ORDERS", "Báo quản trị viên khi có đơn mới hoặc khách nạp ví", "checkbox", 1),
+        ("NOTIFY_WARRANTY", "Báo quản trị viên khi khách gửi yêu cầu bảo hành", "checkbox", 1),
     )),
     "sepay": ("SePay và mã QR", (
         ("SEPAY_QR_BANK", "Ngân hàng", "text", 32),
@@ -37,11 +39,13 @@ CONFIG_TABS = {
         ("BINANCE_USDT_VND_RATE", "Số VND cộng vào ví cho 1 USDT", "text", 9),
         ("BINANCE_BEP20_ENABLED", "Bật nạp USDT qua BEP20", "checkbox", 1),
     )),
-    "canboso": ("Danh mục Canboso", (
-        ("CANBOSO_API_KEY", "Khóa API Canboso", "password", 384),
+    "supplier": ("Nguồn hàng", (
+        ("CANBOSO_API_KEY", "Khóa API nguồn hàng", "password", 384),
         ("CANBOSO_SYNC_SECONDS", "Khoảng đồng bộ tự động (giây, 0 để đồng bộ thủ công)", "text", 9),
     )),
 }
+# Switches the bot treats as on while the .env does not mention them.
+DEFAULT_ON = frozenset({"CATALOG_BRAND_LOGOS", "NOTIFY_ORDERS", "NOTIFY_WARRANTY"})
 BOT_DATABASE = re.compile(r"shop-(?:test-)?([1-9][0-9]*)\.sqlite3")
 BOT_TOKEN = re.compile(r"([1-9][0-9]*):[A-Za-z0-9_-]+")
 BOT_USERNAME = re.compile(r"[A-Za-z0-9_]{5,32}")

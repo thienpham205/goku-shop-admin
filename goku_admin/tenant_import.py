@@ -2,13 +2,12 @@
 
 import argparse
 import json
-from pathlib import Path
 import sys
 
 from .auth import AdminAuth
-from . import ROOT, read_config
-from .bot_config import BOT_DATABASE, CONFIG_TABS, BotConfiguration, BotConfigurationError, clean_settings, parse_dotenv
-from .tenants import TenantBots
+from . import read_config
+from .bot_config import CONFIG_TABS, BotConfiguration, BotConfigurationError, clean_settings, parse_dotenv
+from .tenants import registry_from_config
 
 
 ALIASES = {
@@ -58,13 +57,10 @@ def main():
     args = parser.parse_args()
     config = read_config()
     try:
-        account = AdminAuth.from_config(config).accounts.get(args.owner)
-        if account is None or account.is_admin:
+        registry = registry_from_config(config)
+        account = AdminAuth.from_config(config, registry).lookup(args.owner)
+        if account is None or account.is_admin or args.owner == config.get("SHOP_OWNER", "").strip():
             raise BotConfigurationError("Chọn một tài khoản chủ cửa hàng đã cấp.")
-        database = (ROOT / Path(config.get("SHOP_DATABASE", ""))).resolve()
-        primary = BOT_DATABASE.fullmatch(database.name)
-        tenant_root = (ROOT / Path(config.get("TENANT_ROOT") or "data/tenants").expanduser()).resolve()
-        registry = TenantBots(tenant_root, primary_bot_id=primary[1] if primary else "")
         source = sys.stdin.read(32_769)
         if len(source) > 32_768:
             raise BotConfigurationError("Tệp cấu hình vượt giới hạn 32 KiB.")

@@ -1,6 +1,7 @@
 from contextlib import closing
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
+import json
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -15,7 +16,6 @@ from app.services.shop import ShopStore
 from app.services.supplier import Fulfillment, SupplierCatalog, SupplierProduct
 
 from goku_admin.auth import AdminAuth, add_user, password_hash
-from goku_admin.bot_config import parse_dotenv
 from goku_admin.tenant_import import import_shop
 from goku_admin.tenant_worker import Supervisor
 from goku_admin.tenants import TenantBots
@@ -29,8 +29,8 @@ class AdminWebTests(TestCase):
             server.public_origin = "https://shop.example.com"
             server.tenants = TenantBots(Path(directory) / "tenants")
             server.database = Path(directory) / "shop-123456.sqlite3"
-            server.auth = AdminAuth("operator", password_hash("operator-password"),
-                                    {"shop-user": password_hash("shop-password")}, public=True)
+            server.tenants.add_account("shop-user", password_hash("shop-password"))
+            server.auth = AdminAuth("operator", password_hash("operator-password"), server.tenants, public=True)
             worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
             worker.start()
 
@@ -66,8 +66,9 @@ class AdminWebTests(TestCase):
                 self.assertEqual(status, 303)
                 self.assertEqual(headers["Location"], "/")
                 self.assertIn("; Secure", headers["Set-Cookie"])
-                status, _, body = request("/bot-config", Cookie=headers["Set-Cookie"].split(";", 1)[0])
+                status, _, body = request("/", Cookie=headers["Set-Cookie"].split(";", 1)[0])
                 self.assertEqual(status, 200)
+                self.assertIn("shop-user", body)
                 self.assertNotIn("Kết nối và chạy bot", body)
             finally:
                 server.shutdown()
@@ -92,16 +93,19 @@ class AdminWebTests(TestCase):
 
             with ThreadingHTTPServer(("127.0.0.1", 0), web.Handler) as server:
                 server.database = Path(directory) / "shop.sqlite3"
-                env = Path(directory) / "admin.env"
-                admin_hash = password_hash("fixture-password")
-                env.write_text(f"ADMIN_WEB_USERNAME=fixture\nADMIN_WEB_PASSWORD_HASH={admin_hash}\n", encoding="utf-8")
-                add_user(env, "fixture-customer", password_hash("fixture-customer-password"))
-                add_user(env, "fixture-other", password_hash("fixture-other-password"))
-                stored = env.read_text(encoding="utf-8")
-                self.assertNotIn("fixture-customer-password", stored)
-                self.assertEqual(parse_dotenv(stored)["ADMIN_WEB_PASSWORD_HASH"], admin_hash)
-                server.auth = AdminAuth.from_config(parse_dotenv(stored))
-                server.tenants = TenantBots(Path(directory) / "tenants", primary_bot_id="123456")
+                registry = TenantBots(Path(directory) / "tenants", primary_bot_id="123456")
+                # Accounts kept in an older .env move into the registry on start.
+                server.auth = AdminAuth.from_config({
+                    "ADMIN_WEB_USERNAME": "fixture", "ADMIN_WEB_PASSWORD_HASH": password_hash("fixture-password"),
+                    "ADMIN_WEB_USERS": json.dumps({"fixture-owner": password_hash("fixture-owner-password")}),
+                }, registry)
+                add_user(registry, "fixture-customer", password_hash("fixture-customer-password"), "fixture")
+                add_user(registry, "fixture-other", password_hash("fixture-other-password"), "fixture")
+                for name in ("fixture", "fixture-other", "bad name"):
+                    with self.assertRaises(ValueError):
+                        add_user(registry, name, password_hash("fixture-password"), "fixture")
+                self.assertNotIn(b"fixture-customer-password", (registry.root / "tenants.sqlite3").read_bytes())
+                server.tenants, server.shop_owner = registry, "fixture-owner"
                 server.bot_username = "ExampleShopBot"
                 server.sepay = Sepay("", "")
                 origin = f"http://127.0.0.1:{server.server_port}"
@@ -174,7 +178,7 @@ class AdminWebTests(TestCase):
                         self.assertIn("Chưa kết nối SePay.", request("/sepay")[1])
                         self.assertEqual(request("/logout", {})[0], 303)
                         self.assertEqual(request("/login", {"username": "fixture", "password": "wrong"})[0], 401)
-                        credentials = {"username": "fixture", "password": "fixture-password"}
+                        credentials = {"username": "fixture-owner", "password": "fixture-owner-password"}
                         self.assertEqual(request("/login", credentials, valid=False)[0], 403)
                         self.assertEqual(request("/login", credentials)[0], 303)
                         self.assertEqual(request("/register")[0], 404)
