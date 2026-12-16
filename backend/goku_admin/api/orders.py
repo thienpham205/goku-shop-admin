@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from app.bot.navigation import search_text
 from app.services.payments.sepay_orders import CANCELLABLE, STATES, VN_TIME, BankOrders
+from app.services.supplier import MARKET_PREFIX, OWN_PREFIX
 
 from .common import (ATTENTION_STATES, CUSTOMER_ID, PAGE_SIZE, STATE_TONES, customer_json, fail, marks,
                      telegram_photo)
@@ -28,8 +29,13 @@ ORDER_SELECT = """
 """
 
 
+WARRANTY_OUTCOMES = {"fixed": "Đã sửa", "replaced": "Đã cấp bù", "refunded": "Đã hoàn tiền"}
+
+
 class Reply(BaseModel):
     reply: str = Field(max_length=4000)
+    outcome: str = Field("fixed", max_length=10)
+    account: str = Field("", max_length=3000)
 
 
 def state_json(state):
@@ -162,32 +168,69 @@ def cancel(code: str, work: Workspace = Depends(shop)):
     return {}
 
 
+@router.post("/orders/{code}/complete")
+def complete(code: str, body: Reply, work: Workspace = Depends(shop)):
+    """Hand a slot order over by hand: what the shop did goes to the buyer as the delivery."""
+    delivery = body.reply.replace("\r\n", "\n").strip()
+    if not 1 <= len(delivery) <= 3000:
+        fail(400, "Nhập nội dung bàn giao cho khách, từ 1 đến 3000 ký tự.")
+    with work.store() as store:
+        order_or_404(store.db, code)
+        if not BankOrders(store).complete_manual(code, delivery):
+            fail(409, "Đơn này không còn chờ shop xử lý.")
+    return {}
+
+
 @router.get("/warranty")
 def warranty(work: Workspace = Depends(shop), state: str = "open"):
     state = state if state in {"open", "resolved"} else "open"
     with work.store() as store:
         counts = dict(store.db.execute("SELECT state, count(*) FROM warranty_requests GROUP BY state").fetchall())
         rows = store.db.execute("""
-            SELECT w.*, w.buyer AS buyer, c.display_name, c.username, o.title, o.delivery FROM warranty_requests AS w
+            SELECT w.*, w.buyer AS buyer, c.display_name, c.username, o.title, o.delivery, o.state AS order_state, o.product_id,
+                coalesce(-debit.delta, o.received_amount) AS paid FROM warranty_requests AS w
             LEFT JOIN bot_customers AS c ON c.user_id=w.buyer LEFT JOIN bank_orders AS o ON o.code=w.order_code
+            LEFT JOIN wallet_ledger AS debit ON debit.kind='purchase' AND debit.reference=o.code
             WHERE w.state=? ORDER BY w.created DESC LIMIT 100
         """, (state,)).fetchall()
         tabs = tab_counts(store.db)
     return {"rows": [{"code": row["code"], "created": row["created"], "order": row["order_code"], "title": row["title"] or "",
                       "delivery": row["delivery"] or "", "customer": customer_json(row), "note": row["note"],
                       "photo": bool(row["photo"]), "state": row["state"], "reply": row["reply"] or "",
-                      "notified": bool(row["notified"]), "resolved": row["resolved"]} for row in rows],
+                      "notified": bool(row["notified"]), "resolved": row["resolved"],
+                      "outcome": WARRANTY_OUTCOMES.get(row["outcome"], "Đã xử lý"),
+                      "refundable": row["order_state"] == "fulfilled" and bool(row["paid"]), "paid": row["paid"] or 0,
+                      "own_stock": (row["product_id"] or "").startswith(OWN_PREFIX)} for row in rows],
             "open": counts.get("open", 0), "resolved": counts.get("resolved", 0), "counts": tabs}
 
 
 @router.post("/warranty/{code}/reply")
 def reply(code: str, body: Reply, work: Workspace = Depends(shop)):
+    """Close a request: fixed, replaced with another account, or refunded to the buyer's bot wallet."""
     text = body.reply.replace("\r\n", "\n").strip()
+    account = body.account.replace("\r\n", "\n").strip()
     if not 1 <= len(text) <= 1000:
         fail(400, "Nhập nội dung trả lời từ 1 đến 1000 ký tự.")
+    if body.outcome not in WARRANTY_OUTCOMES:
+        fail(400, "Chọn cách xử lý.")
+    if not WARRANTY_CODE.fullmatch(code):
+        fail(409, "Yêu cầu này đã được xử lý hoặc không tồn tại.")
     with work.store() as store:
-        if not WARRANTY_CODE.fullmatch(code) or not store.resolve_warranty(code, text):
-            fail(409, "Yêu cầu này đã được xử lý hoặc không tồn tại.")
+        if body.outcome == "fixed":
+            done = store.resolve_warranty(code, text)
+        elif body.outcome == "refunded":
+            done = BankOrders(store).refund_warranty(code, text)
+            order = store.db.execute("SELECT o.code, o.product_id FROM warranty_requests AS w JOIN bank_orders AS o "
+                                     "ON o.code=w.order_code WHERE w.code=?", (code,)).fetchone()
+            if done and order["product_id"].startswith(MARKET_PREFIX):
+                with work.market() as market:  # the money the market still holds for that sale comes back to this shop
+                    market.refund_hold(work.account.username, order["code"])
+        else:
+            done = BankOrders(store).replace_warranty(code, text, account)
+    if not done:
+        fail(409, {"refunded": "Không hoàn được: yêu cầu đã đóng, đơn chưa giao xong hoặc đã được hoàn.",
+                   "replaced": "Không cấp bù được: yêu cầu đã đóng, hoặc kho không còn tài khoản trống (dán tài khoản cấp bù)."
+                   }.get(body.outcome, "Yêu cầu này đã được xử lý hoặc không tồn tại."))
     return {}
 
 

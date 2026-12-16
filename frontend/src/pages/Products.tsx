@@ -4,7 +4,7 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from "reac
 import { del, post, put, query, useApi } from "../api";
 import { BrandChips } from "../components/BrandChips";
 import { Details, Icon, Metric, Metrics, Notice, PageHeading, Pager, Panel, Pending, Status, Table, useNotice } from "../components/ui";
-import { dateLabel, formValues, group, searchText, stock, usdt, vnd } from "../format";
+import { dateLabel, formValues, group, searchText, sellerLabel, stock, usdt, vnd } from "../format";
 
 export type Product = {
   ref: string;
@@ -17,6 +17,8 @@ export type Product = {
   price_label: string;
   source_price: number | null;
   sale_price: number | null;
+  ctv_price: number | null;
+  kind: string;
   remaining: number | null;
   stock: number | null;
   hidden: boolean;
@@ -31,10 +33,17 @@ type ProductDetailData = Product & {
     name: string;
     price: number;
     category: string;
+    kind: string;
     description: string;
     guide: string;
     sold: boolean;
-    items: { id: number; content: string; created: number | null; market: boolean; order: string }[];
+    items: {
+      id: number;
+      content: string;
+      created: number | null;
+      market: boolean;
+      order: string;
+    }[];
   } | null;
 };
 
@@ -43,10 +52,15 @@ const MAX_DESCRIPTION = 1000;
 const MAX_GUIDE = 3000;
 
 const sourceLabel = (product: Product) =>
-  product.source === "own" ? "Hàng của shop" : product.source === "market" ? `Chợ · @${product.bot}` : product.brand;
+  product.source === "own" ? "Hàng của shop" : product.source === "market" ? `Chợ · ${sellerLabel(product.bot)}` : product.brand;
 
 export function Products() {
-  const { data, error, status, reload } = useApi<{ products: Product[]; updated: number | null; on_sale: number; rate: number | null }>("/products");
+  const { data, error, status, reload } = useApi<{
+    products: Product[];
+    updated: number | null;
+    on_sale: number;
+    rate: number | null;
+  }>("/products");
   const [params, setParams] = useSearchParams();
   const { notice, run } = useNotice();
   const q = params.get("q") ?? "";
@@ -60,9 +74,15 @@ export function Products() {
   );
   const link = (values: Record<string, string | number>) => "/" + query({ q, brand, ...values });
   const toggle = (product: Product) =>
-    run(() => post(`/products/${product.ref}/visibility`, { hidden: !product.hidden }), product.hidden ? "Đã hiện gói trong bot." : "Đã ẩn gói khỏi bot.", reload);
-  const drop = (product: Product) =>
-    run(() => del(`/market/listings/${product.listing}/resell`), "Đã gỡ gói chợ khỏi bot.", reload);
+    run(
+      () =>
+        post(`/products/${product.ref}/visibility`, {
+          hidden: !product.hidden,
+        }),
+      product.hidden ? "Đã hiện gói trong bot." : "Đã ẩn gói khỏi bot.",
+      reload,
+    );
+  const drop = (product: Product) => run(() => del(`/market/listings/${product.listing}/resell`), "Đã gỡ gói chợ khỏi bot.", reload);
 
   const table = rows.slice((page - 1) * PAGE, page * PAGE).map((product, index) => {
     const own = product.source === "own";
@@ -127,7 +147,11 @@ export function Products() {
           aria-label="Tìm sản phẩm"
           value={q}
           placeholder="Tìm sản phẩm…"
-          onChange={(event) => setParams(query({ q: event.target.value, brand }), { replace: true })}
+          onChange={(event) =>
+            setParams(query({ q: event.target.value, brand }), {
+              replace: true,
+            })
+          }
         />
       </label>
       <button type="button" className="outline-button" onClick={reload}>
@@ -183,6 +207,25 @@ function CategoryInput({ value }: { value: string }) {
   );
 }
 
+/** Account stock is handed over from the inventory; a slot asks the buyer for an email and the shop finishes it by hand. */
+const KindInput = ({ value = "account" }: { value?: string }) => (
+  <label>
+    Loại sản phẩm
+    <select name="kind" defaultValue={value}>
+      <option value="account">Tài khoản cấp sẵn (giao từ kho)</option>
+      <option value="slot">Slot (khách nhập email, shop xử lý tay)</option>
+    </select>
+    <small>Đơn slot vào Đơn hàng chờ; làm xong bấm Đã xong để gửi kết quả cho khách, hoặc Hủy để hoàn tiền.</small>
+  </label>
+);
+
+const CtvInput = ({ value }: { value: number | null }) => (
+  <label>
+    Giá CTV (VND) <input name="ctv_price" inputMode="numeric" maxLength={13} defaultValue={value ?? ""} placeholder="Để trống: CTV trả giá thường" />
+    <small>Khách được đánh dấu CTV ở trang Người truy cập bot sẽ trả giá này.</small>
+  </label>
+);
+
 function TextInputs({ description = "", guide = "" }: { description?: string; guide?: string }) {
   return (
     <>
@@ -229,9 +272,7 @@ export function NewProduct() {
           <label>
             Giá bán (VND) <input name="price" inputMode="numeric" maxLength={13} required placeholder="Ví dụ: 50000" />
           </label>
-          <label>
-            Loại sản phẩm <input value="Tài khoản cấp sẵn" disabled />
-          </label>
+          <KindInput />
           <TextInputs />
           <label>
             Tài khoản ban đầu (tùy chọn) <textarea name="items" rows={6} placeholder="Mỗi dòng một tài khoản, ví dụ email|mật khẩu" />
@@ -281,7 +322,7 @@ export function ProductDetail() {
   };
 
   const fields: [string, ReactNode][] = [
-    ["Nguồn", own ? "Hàng của shop" : market ? `Chợ · @${market.bot}` : "Nguồn hàng"],
+    ["Nguồn", own ? "Hàng của shop" : market ? `Chợ · ${sellerLabel(market.bot)}` : "Nguồn hàng"],
     ["Thương hiệu", data.brand],
   ];
   if (market) fields.push(["Giá chợ", vnd(market.price)], ["Giá tối thiểu treo", vnd(market.min_price)]);
@@ -316,7 +357,7 @@ export function ProductDetail() {
       </section>
       <Panel title="Sửa sản phẩm">
         {/* key: the form shows fresh values after each save */}
-        <form className="config-form" onSubmit={save} key={JSON.stringify([own, data.sale_price, data.stock_limit])}>
+        <form className="config-form" onSubmit={save} key={JSON.stringify([own, data.sale_price, data.ctv_price, data.stock_limit])}>
           {own ? (
             <>
               <label>
@@ -326,6 +367,8 @@ export function ProductDetail() {
               <label>
                 Giá bán (VND) <input name="price" inputMode="numeric" maxLength={13} required defaultValue={own.price} />
               </label>
+              <CtvInput value={data.ctv_price} />
+              <KindInput value={own.kind} />
               <TextInputs description={own.description} guide={own.guide} />
             </>
           ) : (
@@ -350,6 +393,7 @@ export function ProductDetail() {
                 Giới hạn bán <input type="number" min={0} max={100000} name="limit" defaultValue={data.stock_limit ?? ""} placeholder="Theo kho" />
                 <small>Để trống để bán theo tồn kho, nhập 0 để ẩn gói.</small>
               </label>
+              <CtvInput value={data.ctv_price} />
             </>
           )}
           <div className="adjustment-buttons">
@@ -360,7 +404,7 @@ export function ProductDetail() {
           </div>
         </form>
       </Panel>
-      {own && (
+      {own && own.kind !== "slot" && (
         <>
           <section className="panel" id="add-stock">
             <h2>Thêm tài khoản</h2>

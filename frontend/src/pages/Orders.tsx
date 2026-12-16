@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { post, query, useApi } from "../api";
@@ -230,6 +230,32 @@ export function OrderDetail() {
           ]}
         />
       </section>
+      {data.state === "manual" && (
+        <section className="panel" id="complete">
+          <h2>Shop xử lý đơn slot</h2>
+          <form
+            className="config-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              run(() => post(`/orders/${code}/complete`, formValues(event.currentTarget)), "Đã xong. Bot sẽ gửi kết quả cho khách.", reload);
+            }}
+          >
+            <label>
+              Kết quả gửi khách{" "}
+              <textarea
+                name="reply"
+                maxLength={3000}
+                rows={3}
+                required
+                placeholder="Ví dụ: Đã thêm email của bạn vào gói gia đình, kiểm tra hộp thư để chấp nhận lời mời."
+              />
+            </label>
+            <div>
+              <button>Đã xong</button>
+            </div>
+          </form>
+        </section>
+      )}
       {data.cancellable && (
         <section className="panel" id="cancel">
           <h2>Hủy đơn</h2>
@@ -271,7 +297,61 @@ type WarrantyRow = {
   reply: string;
   notified: boolean;
   resolved: number | null;
+  outcome: string;
+  refundable: boolean;
+  paid: number;
+  own_stock: boolean;
 };
+
+const WARRANTY_REPLIES: Record<string, (row: WarrantyRow) => string> = {
+  fixed: () => "",
+  replaced: () => "Shop đã cấp bù tài khoản mới cho bạn:",
+  refunded: (row) => `Shop đã hoàn ${vnd(row.paid)} vào ví của bạn trong bot.`,
+};
+
+/** Close a request: fixed, a new account (pasted, or the next one in the shop's own stock), or a refund to the bot wallet. */
+function WarrantyReply({ row, send }: { row: WarrantyRow; send: (event: FormEvent<HTMLFormElement>) => void }) {
+  const [outcome, setOutcome] = useState("fixed");
+  return (
+    <form className="config-form" onSubmit={send}>
+      <label>
+        Cách xử lý
+        <select name="outcome" value={outcome} onChange={(event) => setOutcome(event.target.value)}>
+          <option value="fixed">Đã sửa / hướng dẫn lại</option>
+          <option value="replaced">Cấp bù tài khoản</option>
+          {row.refundable && <option value="refunded">Hoàn {vnd(row.paid)} vào ví khách</option>}
+        </select>
+      </label>
+      {outcome === "replaced" && (
+        <label>
+          Tài khoản cấp bù
+          <textarea
+            name="account"
+            maxLength={3000}
+            rows={2}
+            required={!row.own_stock}
+            placeholder={row.own_stock ? "Để trống để lấy 1 tài khoản còn trong kho" : "Dán tài khoản mới, ví dụ user|pass"}
+          />
+        </label>
+      )}
+      <label>
+        Trả lời khách
+        <textarea
+          key={outcome}
+          name="reply"
+          maxLength={1000}
+          rows={3}
+          required
+          defaultValue={WARRANTY_REPLIES[outcome](row)}
+          placeholder="Ví dụ: Shop đã đổi mật khẩu, bạn đăng nhập lại nhé."
+        />
+      </label>
+      <div>
+        <button>Gửi và đóng yêu cầu</button>
+      </div>
+    </form>
+  );
+}
 
 export function Warranty() {
   const [params] = useSearchParams();
@@ -279,9 +359,11 @@ export function Warranty() {
   const { data, error, status, reload } = useApi<{ rows: WarrantyRow[]; open: number; resolved: number; counts: Counts }>(`/warranty?state=${state}`);
   const { notice, run } = useNotice();
   if (!data) return <Pending error={error} status={status} />;
-  const reply = (code: string) => (event: FormEvent<HTMLFormElement>) => {
+  const reply = (row: WarrantyRow) => (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    run(() => post(`/warranty/${code}/reply`, formValues(event.currentTarget)), "Đã gửi trả lời. Bot sẽ chuyển cho khách trong vài giây.", reload);
+    const values = formValues(event.currentTarget);
+    if (values.outcome === "refunded" && !confirm(`Hoàn ${vnd(row.paid)} vào ví bot của khách và đóng đơn ${row.order}?`)) return;
+    run(() => post(`/warranty/${row.code}/reply`, values), "Đã xử lý. Bot sẽ gửi trả lời cho khách trong vài giây.", reload);
   };
   const filters = (
     <Tabs
@@ -299,7 +381,10 @@ export function Warranty() {
       <OrderTabs active="warranty" counts={data.counts} />
       <Notice notice={notice} />
       <Panel title="Đơn bảo hành" controls={filters}>
-        <p className="context">Khách bấm Bảo hành trong bot, chọn đơn đã giao rồi mô tả lỗi (có thể kèm ảnh). Mỗi đơn chỉ có một yêu cầu mở cùng lúc.</p>
+        <p className="context">
+          Khách bấm Bảo hành trong bot, chọn đơn đã giao rồi mô tả lỗi (có thể kèm ảnh). Mỗi đơn chỉ có một yêu cầu mở cùng lúc. Cấp bù gửi tài khoản
+          mới cho khách; hoàn tiền trả số tiền khách đã trả vào ví bot, một lần cho mỗi đơn.
+        </p>
         <Table
           columns={["Mã yêu cầu", "Đơn nguồn", "Tài khoản / slot", "Người mua", "Ghi chú người mua", "Hành động"]}
           empty="Chưa có yêu cầu bảo hành."
@@ -326,16 +411,10 @@ export function Warranty() {
               )}
             </>,
             row.state === "open" ? (
-              <form className="config-form" onSubmit={reply(row.code)}>
-                <label>
-                  Trả lời khách <textarea name="reply" maxLength={1000} rows={3} required placeholder="Ví dụ: Đã đổi tài khoản mới: ..." />
-                </label>
-                <div>
-                  <button>Gửi và đóng yêu cầu</button>
-                </div>
-              </form>
+              <WarrantyReply row={row} send={reply(row)} />
             ) : (
               <>
+                <Status text={row.outcome} tone="success" />
                 <p>{row.reply}</p>
                 <small>
                   {row.notified ? "Đã gửi cho khách" : "Đang chờ bot gửi"} · {dateLabel(row.resolved)}

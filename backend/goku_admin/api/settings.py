@@ -1,7 +1,12 @@
 """Settings: which messages the bot sends the shop's admins, and the account password."""
 
+from datetime import datetime
+import re
+
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field
+
+from app.services.payments.sepay_orders import VN_TIME
 
 from ..auth import password_hash, session_cookie
 from ..bot_config import CONFIG_TABS, DEFAULT_ON, BotConfigurationError
@@ -18,6 +23,14 @@ NOTIFY_HELP = {
 
 class Switches(BaseModel):
     values: dict[str, bool]
+
+
+class Sales(BaseModel):
+    topup_bonus_percent: str = Field("", max_length=3)
+    topup_bonus_min: str = Field("", max_length=20)
+    topup_bonus_until: str = Field("", max_length=10)
+    referral_percent: str = Field("", max_length=3)
+    restock_notice: bool = False
 
 
 class PasswordChange(BaseModel):
@@ -51,6 +64,51 @@ def save(body: Switches, work: Workspace = Depends(shop)):
     return {}
 
 
+@router.get("/settings/sales")
+def sales(work: Workspace = Depends(shop)):
+    """Wallet top-up promotion, referral reward, new-stock alerts and the customers who invited the most."""
+    with work.store() as store:
+        values = store.settings()
+        referrers = store.db.execute("""
+            SELECT r.user_id AS buyer, r.display_name, r.username, count(c.user_id) AS invited,
+                   (SELECT coalesce(sum(delta), 0) FROM wallet_ledger WHERE buyer=r.user_id AND kind='bonus' AND reference GLOB 'REF-*')
+                   AS earned
+            FROM bot_customers AS c JOIN bot_customers AS r ON r.user_id=c.referrer
+            GROUP BY r.user_id ORDER BY invited DESC, earned DESC LIMIT 50
+        """).fetchall()
+    until = int(values.get("topup_bonus_until") or 0)
+    return {"topup_bonus_percent": values.get("topup_bonus_percent", ""), "topup_bonus_min": values.get("topup_bonus_min", ""),
+            "topup_bonus_until": datetime.fromtimestamp(until, VN_TIME).strftime("%Y-%m-%d") if until else "",
+            "referral_percent": values.get("referral_percent", ""), "restock_notice": values.get("restock_notice") == "1",
+            "bot_username": work.workspace_name()[1], "referrers": [
+                {"buyer": row["buyer"], "name": row["display_name"], "username": row["username"], "invited": row["invited"],
+                 "earned": row["earned"]} for row in referrers]}
+
+
+@router.put("/settings/sales")
+def save_sales(body: Sales, work: Workspace = Depends(shop)):
+    percents = {}
+    for key in ("topup_bonus_percent", "referral_percent"):
+        value = getattr(body, key).strip() or "0"
+        if not re.fullmatch(r"[0-9]{1,2}|100", value):
+            fail(400, "Phần trăm cần là số nguyên từ 0 đến 100.")
+        percents[key] = int(value)
+    minimum = body.topup_bonus_min.strip().replace(".", "") or "0"
+    if not re.fullmatch(r"[0-9]{1,10}", minimum):
+        fail(400, "Mức nạp tối thiểu cần là số tiền VND.")
+    until = 0
+    if body.topup_bonus_until.strip():
+        try:
+            day = datetime.strptime(body.topup_bonus_until.strip(), "%Y-%m-%d").replace(tzinfo=VN_TIME)
+        except ValueError:
+            fail(400, "Ngày hết hạn khuyến mãi chưa đúng.")
+        until = int(day.timestamp()) + 86_399  # through the end of that day
+    with work.store() as store:
+        store.save_settings({**percents, "topup_bonus_min": int(minimum), "topup_bonus_until": until,
+                             "restock_notice": int(body.restock_notice)})
+    return {}
+
+
 @router.post("/settings/password")
 def change_password(body: PasswordChange, response: Response, work: Workspace = Depends(shop)):
     auth, username = work.site.auth, work.account.username
@@ -58,13 +116,13 @@ def change_password(body: PasswordChange, response: Response, work: Workspace = 
         fail(400, "Mật khẩu mới cần từ 8 đến 256 ký tự.")
     if body.password != body.confirm:
         fail(400, "Hai lần nhập mật khẩu mới chưa khớp.")
-    token, status = auth.login(username, body.current)
+    token, status = auth.login(username, body.current, two_step=False)
     auth.logout(token)
     if not token:
         fail(429 if status == 429 else 400, "Thử lại sau 30 giây." if status == 429 else "Mật khẩu hiện tại chưa đúng.")
     work.site.tenants.update_account(username, verifier=password_hash(body.password))
     # The new password ends every open session, so sign this browser in again.
-    token, _ = auth.login(username, body.password)
+    token, _ = auth.login(username, body.password, two_step=False)
     auth.logout(work.token)
     response.headers["Set-Cookie"] = session_cookie(token, secure=bool(work.site.public_origin))
     return {}

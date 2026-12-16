@@ -107,8 +107,8 @@ export function Notifications() {
       <Notice notice={notice} />
       <Panel title="Thông báo" controls={controls}>
         <p className="context">
-          Các cập nhật từ nguồn hàng với sản phẩm bạn đang bán: gói mới, đổi tên, đổi giá, hết hàng, có hàng lại hoặc ngừng bán. Gỡ treo để ẩn gói khỏi
-          bot, Treo lại để bán tiếp. Lưu trong 30 ngày.
+          Các cập nhật của Nguồn hàng trên chợ: gói mới, đổi tên, đổi giá, hết hàng, có hàng lại hoặc ngừng bán. Với gói bạn đã lấy xuống treo, Gỡ
+          treo để ẩn gói khỏi bot, Treo lại để bán tiếp. Lưu trong 30 ngày.
         </p>
         <Table
           columns={["Thời gian", "Loại", "Sản phẩm", "Hành động"]}

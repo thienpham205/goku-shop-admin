@@ -35,10 +35,15 @@ def revenue(work: Workspace = Depends(shop), mode: str = "day", month: str = "")
             SELECT strftime(?, paid_at + 25200, 'unixepoch'), sum(amount), sum(amount - cost), count(*)
             FROM bank_orders WHERE state IN ({marks(REVENUE_STATES)}) AND paid_at >= ? AND paid_at < ? GROUP BY 1
         """, (bucket, *REVENUE_STATES, int(start.timestamp()), int(end.timestamp())))}
+        products = [{"title": row[0], "revenue": row[1], "profit": row[2], "orders": row[3]} for row in store.db.execute(f"""
+            SELECT max(title), sum(amount), sum(amount - cost), count(*)
+            FROM bank_orders WHERE state IN ({marks(REVENUE_STATES)}) AND paid_at >= ? AND paid_at < ?
+            GROUP BY product_id ORDER BY 2 DESC LIMIT 50
+        """, (*REVENUE_STATES, int(start.timestamp()), int(end.timestamp())))]
         lifetime = store.db.execute(f"SELECT coalesce(sum(amount), 0) FROM bank_orders WHERE state IN ({marks(REVENUE_STATES)})",
                                     REVENUE_STATES).fetchone()[0]
     points = [{"label": label, "revenue": rows.get(key, (0, 0, 0))[0], "profit": rows.get(key, (0, 0, 0))[1],
                "orders": rows.get(key, (0, 0, 0))[2]} for key, label in zip(buckets, labels)]
-    return {"mode": mode, "month": f"{year}-{number:02d}", "period": period, "points": points, "lifetime": lifetime,
+    return {"mode": mode, "month": f"{year}-{number:02d}", "period": period, "points": points, "lifetime": lifetime, "products": products,
             "revenue": sum(point["revenue"] for point in points), "profit": sum(point["profit"] for point in points),
             "orders": sum(point["orders"] for point in points)}

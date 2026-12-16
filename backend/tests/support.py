@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import urlencode
 from unittest import TestCase
 
 from fastapi.testclient import TestClient
@@ -55,8 +56,8 @@ class ShopTestCase(TestCase):
         self.assertEqual(response.status_code, expected, response.text)
         return response.json() if response.headers.get("content-type", "").startswith("application/json") else response
 
-    def get(self, path, expected=200, client=None):
-        return self.call("GET", path, expected=expected, client=client)
+    def get(self, path, expected=200, client=None, params=None):
+        return self.call("GET", path + ("?" + urlencode(params) if params else ""), expected=expected, client=client)
 
     def post(self, path, body=None, expected=200, client=None):
         return self.call("POST", path, {} if body is None else body, expected, client)

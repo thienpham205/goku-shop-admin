@@ -26,6 +26,17 @@ class Block(BaseModel):
     blocked: bool
 
 
+class Ctv(BaseModel):
+    ctv: bool
+
+
+class Imported(BaseModel):
+    telegram_id: int = Field(ge=1, le=10**15)
+    name: str = Field("", max_length=160)
+    username: str = Field("", max_length=64)
+    blocked: bool = False
+
+
 class Adjustment(BaseModel):
     """A wallet change; reference is a key the form makes once, so a repeated submit changes nothing."""
     action: str = Field(max_length=10)
@@ -39,23 +50,26 @@ class Adjustment(BaseModel):
 def visitor_rows(db, term, view, limit, offset):
     db.create_function("shop_search", 1, lambda value: search_text(value or ""), deterministic=True)
     normalized = search_text(term[:100])
+    raw = term.strip().casefold()[:100] if len(term.strip()) >= 4 else ""  # emails, accounts and order codes in the orders
     order = "spent DESC, c.user_id ASC" if view == "top" else "balance DESC, c.user_id ASC"
     return db.execute(f"""
         SELECT c.user_id AS buyer, c.display_name, c.username,
                (SELECT coalesce(sum(l.delta), 0) FROM wallet_ledger AS l WHERE l.buyer=c.user_id) AS balance,
-               {SPENT} AS spent, EXISTS(SELECT 1 FROM bot_blocked AS b WHERE b.user_id=c.user_id) AS blocked
+               {SPENT} AS spent, EXISTS(SELECT 1 FROM bot_blocked AS b WHERE b.user_id=c.user_id) AS blocked, c.ctv
         FROM bot_customers AS c
         WHERE (?='' OR instr(shop_search(c.display_name), ?) > 0 OR instr(shop_search(c.username), ?) > 0
-                  OR instr(CAST(c.user_id AS TEXT), ?) > 0)
+                  OR instr(CAST(c.user_id AS TEXT), ?) > 0
+                  OR (?<>'' AND EXISTS(SELECT 1 FROM bank_orders AS o WHERE o.buyer=c.user_id AND (lower(o.code)=?
+                      OR instr(lower(o.purchase_data), ?) > 0 OR instr(lower(coalesce(o.delivery, '')), ?) > 0))))
               AND (?<>'top' OR {SPENT} > 0)
               AND (?<>'blocked' OR EXISTS(SELECT 1 FROM bot_blocked AS b WHERE b.user_id=c.user_id))
         ORDER BY {order} LIMIT ? OFFSET ?
-    """, (normalized, normalized, normalized, normalized, view, view, limit, offset)).fetchall()
+    """, (normalized, normalized, normalized, normalized, raw, raw, raw, raw, view, view, limit, offset)).fetchall()
 
 
 def visitor_json(row):
     return {"buyer": row["buyer"], "name": row["display_name"] or "", "username": row["username"] or "",
-            "balance": row["balance"], "spent": row["spent"], "blocked": bool(row["blocked"])}
+            "balance": row["balance"], "spent": row["spent"], "blocked": bool(row["blocked"]), "ctv": bool(row["ctv"])}
 
 
 @router.get("/visitors")
@@ -106,10 +120,41 @@ def visitor(buyer: int, work: Workspace = Depends(shop)):
             SELECT reference, delta, created FROM wallet_ledger
             WHERE buyer=? AND kind IN ('topup', 'withdrawal') AND reference GLOB 'ADMIN-*' ORDER BY id DESC LIMIT 10
         """, (buyer,)).fetchall()
+        extra = store.db.execute("""
+            SELECT c.ctv, c.referrer, r.display_name AS referrer_name, (SELECT count(*) FROM bot_customers WHERE referrer=c.user_id)
+                   AS invited FROM bot_customers AS c LEFT JOIN bot_customers AS r ON r.user_id=c.referrer WHERE c.user_id=?
+        """, (buyer,)).fetchone()
         return {"buyer": buyer, "name": row["display_name"] or "", "username": row["username"] or "",
+                "ctv": bool(extra["ctv"]), "referrer": extra["referrer"], "referrer_name": extra["referrer_name"] or "",
+                "invited": extra["invited"],
                 "balance": BankOrders(store).balance(buyer), "rate": work.usdt_rate(),
                 "blocked": store.db.execute("SELECT 1 FROM bot_blocked WHERE user_id=?", (buyer,)).fetchone() is not None,
                 "history": [dict(entry) for entry in history]}
+
+
+@router.post("/visitors/import")
+def import_visitors(body: list[Imported], work: Workspace = Depends(shop)):
+    """Add customers from a Xuất JSON file of this or another bot; customers already known are left as they are."""
+    if len(body) > 200_000:
+        fail(400, "Tệp có quá nhiều người dùng.")
+    with work.store() as store, store.db:
+        before = store.db.total_changes
+        store.db.executemany("INSERT INTO bot_customers (user_id, display_name, username) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                             [(row.telegram_id, row.name.strip() or str(row.telegram_id), row.username.strip().lstrip("@"))
+                              for row in body])
+        added = store.db.total_changes - before
+        store.db.executemany("INSERT INTO bot_blocked VALUES (?, ?) ON CONFLICT DO NOTHING",
+                             [(row.telegram_id, int(time())) for row in body if row.blocked])
+    return {"added": added}
+
+
+@router.post("/visitors/{buyer}/ctv")
+def ctv(buyer: int, body: Ctv, work: Workspace = Depends(shop)):
+    """A CTV pays the CTV price of every product that has one."""
+    with work.store() as store:
+        customer_or_404(store.db, buyer)
+        store.set_ctv(buyer, body.ctv)
+    return {}
 
 
 @router.post("/visitors/{buyer}/block")

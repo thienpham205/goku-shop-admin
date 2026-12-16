@@ -2,7 +2,7 @@ import type { FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
 import { query, useApi } from "../api";
-import { Customer, Metric, Metrics, Notice, PageHeading, Panel, Pending, Table, Tabs } from "../components/ui";
+import { Customer, Metric, Metrics, PageHeading, Panel, Pending, Table, Tabs } from "../components/ui";
 import { dateLabel, formValues, optionalVnd, usdt, vnd } from "../format";
 
 export function Tools() {
@@ -15,7 +15,11 @@ export function Tools() {
         label="Tool"
         items={[
           { to: "/tools", label: "Tổng tài sản", current: tab === "" },
-          { to: "/tools?tab=refunds", label: "Refund Finder", current: tab === "refunds" },
+          {
+            to: "/tools?tab=refunds",
+            label: "Refund Finder",
+            current: tab === "refunds",
+          },
         ]}
       />
       {tab === "refunds" ? <Refunds /> : <Assets />}
@@ -25,16 +29,22 @@ export function Tools() {
 
 function Assets() {
   const { data, error, status, reload } = useApi<{
-    supplier: number | null;
-    error: string;
+    market: number;
     wallets: number;
     owed: number;
     owed_count: number;
-    net: number | null;
+    net: number;
     rate: number | null;
     revenue_day: number;
     revenue_month: number;
     profit_month: number;
+    history: {
+      day: string;
+      market: number;
+      wallets: number;
+      owed: number;
+      net: number | null;
+    }[];
   }>("/tools/assets");
   if (!data) return <Pending error={error} status={status} />;
   return (
@@ -48,10 +58,10 @@ function Assets() {
       summary={
         <>
           <Metrics label="Tài sản cửa hàng">
-            <Metric label="Số dư nhập hàng" value={optionalVnd(data.supplier)} icon="deposit" tone="tone-green" />
+            <Metric label="Số dư ví chợ" value={vnd(data.market)} icon="deposit" tone="tone-green" />
             <Metric label="Tiền trong ví khách" value={vnd(data.wallets)} icon="person" tone="tone-gold" />
             <Metric label={`Giá vốn ${data.owed_count} đơn chưa giao`} value={vnd(data.owed)} icon="clock" tone="tone-blue" />
-            <Metric label="Tài sản ròng tại nguồn" value={optionalVnd(data.net)} icon="chart" tone="tone-green" />
+            <Metric label="Tài sản ròng" value={vnd(data.net)} icon="chart" tone="tone-green" />
             <Metric
               label={data.rate ? `Quy đổi tham khảo · ${vnd(data.rate)}/USDT` : "Quy đổi USDT · chưa đặt tỷ giá"}
               value={usdt(data.net, data.rate)}
@@ -68,10 +78,22 @@ function Assets() {
       }
     >
       <p className="context">
-        Tài sản ròng = số dư nhập hàng − tiền khách đang giữ trong ví − giá vốn các đơn đã thu tiền nhưng chưa giao. Số âm nghĩa là cần nạp thêm tiền nhập
-        hàng.
+        Tài sản ròng = số dư ví chợ − tiền khách đang giữ trong ví − giá vốn các đơn đã thu tiền nhưng chưa giao. Số âm nghĩa là cần nạp thêm ví chợ.
       </p>
-      {data.error && <Notice notice={{ text: data.error, error: true }} />}
+      <h3>Lịch sử theo ngày</h3>
+      <p className="context">Mỗi ngày giữ số liệu của lần mở trang này gần nhất; ngày không ai mở trang sẽ không có dòng.</p>
+      <Table
+        columns={["Ngày", "Số dư nhập hàng", "Ví khách", "Giá vốn chưa giao", "Tài sản ròng"]}
+        empty="Chưa có số liệu ngày nào."
+        kind="assets"
+        rows={data.history.map((row) => [
+          row.day.split("-").reverse().join("/"),
+          vnd(row.market),
+          vnd(row.wallets),
+          vnd(row.owed),
+          <strong className="number">{optionalVnd(row.net)}</strong>,
+        ])}
+      />
     </Panel>
   );
 }
@@ -81,7 +103,18 @@ function Refunds() {
   const navigate = useNavigate();
   const q = params.get("q") ?? "";
   const { data, error, status } = useApi<
-    { created: number; order: string; title: string; amount: number; customer: { buyer: number; name: string; username: string; known: boolean } }[]
+    {
+      created: number;
+      order: string;
+      title: string;
+      amount: number;
+      customer: {
+        buyer: number;
+        name: string;
+        username: string;
+        known: boolean;
+      };
+    }[]
   >("/tools/refunds" + query({ q }));
   if (!data) return <Pending error={error} status={status} />;
   const search = (event: FormEvent<HTMLFormElement>) => {

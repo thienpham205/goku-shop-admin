@@ -19,13 +19,14 @@ export const SHOP_NAVIGATION: [string, string, string][] = [
 const ADMIN_NAVIGATION: [string, string, string][] = [
   ["/", "Người dùng", "person"],
   ["/wallets", "Ví chợ", "safe"],
+  ["/security", "Bảo mật", "shield"],
 ];
 // Pages reached from a tab of another page light up that page in the sidebar.
 const PARENTS: Record<string, string> = { "/warranty": "/orders", "/products": "/", "/users": "/" };
 const BADGES: Record<string, [keyof ReturnType<typeof useSession>["session"]["attention"], string]> = {
   "/orders": ["orders", "đơn hoặc yêu cầu bảo hành cần xử lý"],
   "/notifications": ["notifications", "thông báo chưa xem"],
-  "/wallets": ["deposits", "yêu cầu nạp chờ duyệt"],
+  "/wallets": ["deposits", "yêu cầu nạp/rút chờ xử lý"],
 };
 
 export function Layout({ children }: { children: ReactNode }) {

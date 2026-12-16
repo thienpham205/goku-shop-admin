@@ -1,6 +1,5 @@
 """Shared helpers for the API: catalog access, input validation and JSON shapes."""
 
-from contextlib import closing
 import json
 from math import inf
 import re
@@ -11,7 +10,7 @@ from fastapi import HTTPException
 
 from app.bot.navigation import BRAND_KEYS, BRANDS, product_brand
 from app.services.payments.sepay_orders import shop_price
-from app.services.supplier import OWN_PREFIX, NoRedirect, SupplierCatalog, SupplierProduct, sale_cost, source_ref
+from app.services.supplier import OWN_PREFIX, NoRedirect, SupplierProduct, sale_cost, source_ref
 
 MAX_PRICE = 1_000_000_000
 MAX_DESCRIPTION, MAX_GUIDE = 1_000, 3_000  # the guide goes out as one Telegram message (4096 characters)
@@ -20,12 +19,12 @@ PAGE_SIZE = 40
 # Orders whose money was received and not handed back to the buyer.
 REVENUE_STATES = ("paid", "sending", "fulfilled", "supplier_pending", "awaiting_supplier_funds")
 # Orders the shop has to look at: paid but not delivered, waiting for supplier money, or to reconcile.
-ATTENTION_STATES = ("paid", "awaiting_supplier_funds", "review")
+ATTENTION_STATES = ("paid", "awaiting_supplier_funds", "review", "manual")
 MAX_PHOTO = 5 * 1024 * 1024
 IMAGE_TYPES = {b"\xff\xd8\xff": "image/jpeg", b"\x89PNG\r\n\x1a\n": "image/png"}
 STATE_TONES = {"fulfilled": "success", "credited": "success", "review": "attention", "pending": "attention",
                "awaiting_supplier_funds": "attention", "paid": "attention", "processing": "progress",
-               "sending": "progress", "supplier_pending": "progress"}
+               "sending": "progress", "supplier_pending": "progress", "manual": "attention"}
 
 
 def fail(status, message):
@@ -45,20 +44,11 @@ def marks(values):
     return ",".join("?" * len(values))
 
 
-def open_catalog(database):
-    return SupplierCatalog(database.with_name("canboso.sqlite3"))
-
-
-def read_catalog(database):
-    with closing(open_catalog(database)) as catalog:
-        return catalog.load()
-
-
 def own_products(store):
     """The shop's own stock as the bot lists it, with the stored rows by product id."""
     rows = store.products(include_hidden=True, limit=-1)
-    products = [SupplierProduct(OWN_PREFIX + row["sku"], row["name"], "account", str(row["price"]), "VND", row["stock"], "")
-                for row in rows]
+    products = [SupplierProduct(OWN_PREFIX + row["sku"], row["name"], row["kind"], str(row["price"]), "VND",
+                                None if row["kind"] == "slot" else row["stock"], "") for row in rows]
     return products, {OWN_PREFIX + row["sku"]: row for row in rows}
 
 
@@ -83,7 +73,8 @@ def product_json(product, offer, own, orders, listing=None):
             "source": "own" if row else "market" if listing else "supplier", "bot": listing["bot"] if listing else "",
             "listing": listing["id"] if listing else None,
             "price": shop_price(product, offer), "price_label": product.price_label(), "source_price": sale_cost(product),
-            "sale_price": offer["sale_price"] if offer else None, "remaining": stock_json(orders.remaining(product, offer)),
+            "sale_price": offer["sale_price"] if offer else None, "ctv_price": offer["ctv_price"] if offer else None,
+            "kind": product.group, "remaining": stock_json(orders.remaining(product, offer)),
             "stock": stock_json(product.stock), "hidden": is_hidden(product, offer, own),
             "featured": bool(offer and offer["featured"])}
 

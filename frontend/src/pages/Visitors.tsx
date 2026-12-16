@@ -5,7 +5,7 @@ import { post, query, useApi } from "../api";
 import { Details, Icon, Metric, Metrics, Notice, PageHeading, Pager, Panel, Pending, Status, Table, Tabs, useNotice } from "../components/ui";
 import { adjustmentReference, dateLabel, formValues, group, usdt, vnd } from "../format";
 
-type Visitor = { buyer: number; name: string; username: string; balance: number; spent: number; blocked: boolean };
+type Visitor = { buyer: number; name: string; username: string; balance: number; spent: number; blocked: boolean; ctv?: boolean };
 type Preview = { amount: number; description: string; values: Record<string, string> };
 
 const VIEWS: [string, string][] = [
@@ -120,9 +120,23 @@ export function Visitors() {
     rate: number | null;
     selected: { buyer: number; name: string; username: string; balance: number } | null;
   }>("/visitors" + query({ q, view, page, buyer: params.get("buyer") }));
-  const { notice, run } = useNotice();
+  const { notice, setNotice, run } = useNotice();
   if (!data) return <Pending error={error} status={status} />;
 
+  const importFile = async (file: File | undefined) => {
+    if (!file) return;
+    await run(async () => {
+      let rows: unknown;
+      try {
+        rows = JSON.parse(await file.text());
+      } catch {
+        throw new Error("Tệp không phải JSON hợp lệ.");
+      }
+      const { added } = await post<{ added: number }>("/visitors/import", rows);
+      setNotice({ text: `Đã thêm ${group(added)} người dùng mới; người đã có giữ nguyên.` });
+    });
+    reload();
+  };
   const options = [...data.rows];
   if (data.selected && !options.some((row) => row.buyer === data.selected!.buyer)) options.unshift({ ...data.selected, spent: 0, blocked: false });
   const picker = (
@@ -150,12 +164,16 @@ export function Visitors() {
     <form className="filters" onSubmit={search} key={q}>
       <label className="search">
         <Icon name="search" />
-        <input name="q" aria-label="Tìm người dùng" defaultValue={q} placeholder="Tìm tên, @username hoặc Telegram ID" />
+        <input name="q" aria-label="Tìm người dùng" defaultValue={q} placeholder="Tìm tên, @username, Telegram ID, email, tài khoản hoặc mã đơn" />
       </label>
       <button>Tìm</button>
       <a className="outline-button" href={"/api/visitors/export" + query({ q, view })}>
         Xuất JSON
       </a>
+      <label className="outline-button">
+        Nhập JSON
+        <input type="file" accept="application/json,.json" hidden onChange={(event) => importFile(event.target.files?.[0])} />
+      </label>
       {q && (
         <Link className="quiet-link" to="/visitors">
           Bỏ lọc
@@ -195,6 +213,7 @@ export function Visitors() {
             <>
               <strong>{row.name || "Người dùng Telegram"}</strong>
               {row.username && <small>@{row.username}</small>}
+              {row.ctv && <Status text="CTV" tone="success" />}
               {row.blocked && <Status text="Đã chặn" tone="attention" />}
             </>,
             <code>{row.buyer}</code>,
@@ -229,11 +248,18 @@ export function VisitorDetail() {
     balance: number;
     rate: number | null;
     blocked: boolean;
+    ctv: boolean;
+    referrer: number | null;
+    referrer_name: string;
+    invited: number;
     history: { reference: string; delta: number; created: number }[];
   }>(`/visitors/${buyer}`);
   const { notice, run } = useNotice();
   if (!data) return <Pending error={error} status={status} />;
-  const block = () => run(() => post(`/visitors/${buyer}/block`, { blocked: !data.blocked }), data.blocked ? "Đã bỏ chặn." : "Đã chặn khách khỏi bot.", reload);
+  const ctv = () =>
+    run(() => post(`/visitors/${buyer}/ctv`, { ctv: !data.ctv }), data.ctv ? "Đã bỏ CTV." : "Đã đánh dấu CTV: khách trả giá CTV.", reload);
+  const block = () =>
+    run(() => post(`/visitors/${buyer}/block`, { blocked: !data.blocked }), data.blocked ? "Đã bỏ chặn." : "Đã chặn khách khỏi bot.", reload);
   return (
     <>
       <Link className="back-link" to="/visitors">
@@ -252,6 +278,22 @@ export function VisitorDetail() {
               </>,
             ],
             ["Số dư hiện tại", vnd(data.balance)],
+            [
+              "Cộng tác viên",
+              <>
+                {data.ctv ? "CTV · trả giá CTV của các gói có giá CTV" : "Khách thường"}{" "}
+                <button className="secondary" onClick={ctv}>
+                  {data.ctv ? "Bỏ CTV" : "Đánh dấu CTV"}
+                </button>
+              </>,
+            ],
+            [
+              "Giới thiệu",
+              <>
+                {data.referrer ? <Link to={`/visitors/${data.referrer}`}>Được mời bởi {data.referrer_name || data.referrer}</Link> : "Tự vào bot"}
+                <small>Đã mời {group(data.invited)} người</small>
+              </>,
+            ],
             ["Quy đổi USDT", usdt(data.balance, data.rate)],
             [
               "Truy cập bot",

@@ -8,8 +8,15 @@ import { formValues, vnd } from "../format";
 type Point = { label: string; revenue: number; profit: number; orders: number };
 type Measure = "revenue" | "profit" | "orders";
 
-const MODES = { day: "Theo ngày (trong tháng)", month: "Theo tháng (trong năm)" };
-const MEASURES: Record<Measure, string> = { revenue: "Doanh thu", profit: "Lợi nhuận", orders: "Số đơn" };
+const MODES = {
+  day: "Theo ngày (trong tháng)",
+  month: "Theo tháng (trong năm)",
+};
+const MEASURES: Record<Measure, string> = {
+  revenue: "Doanh thu",
+  profit: "Lợi nhuận",
+  orders: "Số đơn",
+};
 const CHARTS = { line: "Biểu đồ đường", bar: "Biểu đồ cột" };
 
 function Chart({ labels, values, kind, money }: { labels: string[]; values: number[]; kind: string; money: boolean }) {
@@ -93,6 +100,12 @@ export function Revenue() {
     revenue: number;
     profit: number;
     orders: number;
+    products: {
+      title: string;
+      revenue: number;
+      profit: number;
+      orders: number;
+    }[];
   }>("/revenue" + query({ mode, month: params.get("month") }));
   if (!data) return <Pending error={error} status={status} />;
 
@@ -143,6 +156,19 @@ export function Revenue() {
           rows={data.points
             .filter((point) => point.orders)
             .map((point) => [point.label, <span className="number">{vnd(point.revenue)}</span>, <span className="number">{vnd(point.profit)}</span>, point.orders])}
+        />
+      </Panel>
+      <Panel title={`Doanh thu theo sản phẩm ${data.period}`}>
+        <Table
+          columns={["Sản phẩm", "Doanh thu", "Lợi nhuận", "Số đơn"]}
+          empty={`Chưa có đơn đã thu tiền trong ${data.period}.`}
+          kind="revenue"
+          rows={data.products.map((row) => [
+            row.title,
+            <span className="number">{vnd(row.revenue)}</span>,
+            <span className="number">{vnd(row.profit)}</span>,
+            row.orders,
+          ])}
         />
       </Panel>
     </>

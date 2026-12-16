@@ -1,16 +1,19 @@
 """Credentials and sessions for the loopback admin site."""
 
+from base64 import b32decode, b32encode
 from dataclasses import dataclass
 from getpass import getpass
-from hashlib import pbkdf2_hmac
+import hmac
+from hashlib import pbkdf2_hmac, sha256
 from http.cookies import CookieError, SimpleCookie
 import json
 import os
 import re
 from secrets import compare_digest, token_bytes, token_urlsafe
+import struct
 import sys
 from threading import Lock
-from time import monotonic
+from time import monotonic, time
 
 from . import ROOT, read_config
 from .bot_config import parse_dotenv, update_dotenv
@@ -28,6 +31,25 @@ def password_hash(password):
     salt = token_bytes(16)
     digest = pbkdf2_hmac("sha256", password.encode(), salt, ITERATIONS)
     return f"{salt.hex()}${digest.hex()}"
+
+
+def new_totp_secret():
+    return b32encode(token_bytes(20)).decode()
+
+
+def totp_code(secret, step):
+    """RFC 6238 code for one 30-second step: what authenticator apps show."""
+    digest = hmac.digest(b32decode(secret), struct.pack(">Q", step), "sha1")
+    offset = digest[-1] & 15
+    return f"{struct.unpack('>I', digest[offset:offset + 4])[0] & 0x7FFFFFFF:010d}"[-6:]
+
+
+def totp_valid(secret, code, now=None):
+    """The code of this step or of the one before or after, to allow for a phone clock a little off."""
+    code = (code or "").replace(" ", "")
+    step = int((time() if now is None else now) // 30)
+    return bool(re.fullmatch(r"[0-9]{6}", code)) and any(compare_digest(totp_code(secret, step + drift), code)
+                                                         for drift in (-1, 0, 1))
 
 
 def session_from_cookie(header):
@@ -99,7 +121,11 @@ class AdminAuth:
         row = self.registry.account(username)
         return WebAccount.from_hash(username, row[0], locked=bool(row[1])) if row else None
 
-    def login(self, username, password):
+    def login(self, username, password, code="", agent="", *, two_step=True):
+        """(token, 303) or ("", status): 401 wrong password, 403 locked, 428 two-step code needed, 412 wrong code.
+
+        two_step=False skips the code, for a signed-in account proving its password again.
+        """
         if not self.login_lock.acquire(blocking=False):
             return "", 429
         try:
@@ -115,13 +141,21 @@ class AdminAuth:
                 failures += 1
                 self.throttle[key] = (0, now + 30) if failures >= 5 else (failures, 0)
                 return "", 401
-            self.throttle.pop(key, None)
             if account.locked:
                 return "", 403
+            secret = self.registry.totp_secret(username) if two_step else ""
+            if secret and not code:
+                return "", 428
+            if secret and not totp_valid(secret, code):
+                failures += 1
+                self.throttle[key] = (0, now + 30) if failures >= 5 else (failures, 0)
+                return "", 412
+            self.throttle.pop(key, None)
             token = token_urlsafe(32)
             with self.lock:
-                self.sessions = {key: session for key, session in self.sessions.items() if min(session[1:]) > now}
-                self.sessions[token] = (account, now + SESSION_LIFETIME, now + SESSION_IDLE)
+                self.sessions = {key: session for key, session in self.sessions.items() if min(session[1:3]) > now}
+                self.sessions[token] = (account, now + SESSION_LIFETIME, now + SESSION_IDLE,
+                                        {"created": int(time()), "seen": int(time()), "agent": agent[:200]})
             return token, 303
         finally:
             self.login_lock.release()
@@ -130,11 +164,11 @@ class AdminAuth:
         with self.lock:
             session = self.sessions.get(token)
             now = monotonic()
-            if session is None or min(session[1:]) <= now:
+            if session is None or min(session[1:3]) <= now:
                 self.sessions.pop(token, None)
                 return None
-            account, absolute_expiry, _ = session
-            self.sessions[token] = (account, absolute_expiry, now + SESSION_IDLE)
+            account, absolute_expiry, _, info = session
+            self.sessions[token] = (account, absolute_expiry, now + SESSION_IDLE, info | {"seen": int(time())})
         if not account.is_admin:
             # A locked account or a reset password ends sessions that are already open.
             current = self.lookup(account.username)
@@ -146,6 +180,21 @@ class AdminAuth:
     def logout(self, token):
         with self.lock:
             self.sessions.pop(token, None)
+
+    def sessions_of(self, username, current):
+        """The account's signed-in devices; the id is a hash, never the token itself."""
+        now = monotonic()
+        with self.lock:
+            return [{"id": sha256(token.encode()).hexdigest()[:12], "current": token == current, **info}
+                    for token, (account, absolute, idle, info) in self.sessions.items()
+                    if account.username == username and min(absolute, idle) > now]
+
+    def logout_others(self, username, current):
+        with self.lock:
+            others = [token for token, session in self.sessions.items() if session[0].username == username and token != current]
+            for token in others:
+                del self.sessions[token]
+        return len(others)
 
 
 def provision():

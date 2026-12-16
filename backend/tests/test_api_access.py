@@ -2,6 +2,7 @@ from contextlib import closing
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import time
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -11,7 +12,7 @@ from app.services.shop import ShopStore
 
 from goku_admin.api import create_app
 from goku_admin.api.context import Site
-from goku_admin.auth import AdminAuth, add_user, password_hash
+from goku_admin.auth import AdminAuth, add_user, password_hash, totp_code
 from goku_admin.bot_config import BotConfiguration
 from goku_admin.tenants import TenantBots
 
@@ -135,6 +136,37 @@ class AccessTests(ShopTestCase):
         self.get("/api/settings")  # this browser got a new session
         self.get("/api/settings", expected=401, client=self.new_client(cookies={"goku_admin_session": old}))
         self.login("owner", "owner-password", 401, client=self.new_client())
+
+    def test_two_step_sign_in_and_signed_in_devices(self):
+        self.assertEqual(totp_code("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 1), "287082")  # RFC 6238 test vector, T=59s
+        other = self.new_client()
+        self.login("owner", "owner-password", client=other)
+        page = self.get("/api/security")
+        self.assertEqual((page["totp"], sorted(device["current"] for device in page["sessions"])), (False, [False, True]))
+
+        secret = self.post("/api/security/totp/start")["secret"]
+        step = int(time() // 30)
+        near = {totp_code(secret, step + drift) for drift in range(-2, 3)}
+        wrong = next(code for code in ("000000", "111111", "222222", "333333", "444444", "555555") if code not in near)
+        self.post("/api/security/totp", {"secret": secret, "code": wrong}, expected=400)
+        self.assertFalse(self.get("/api/security")["totp"])
+        self.post("/api/security/totp", {"secret": secret, "code": totp_code(secret, step)})
+        self.assertTrue(self.get("/api/security")["totp"])
+
+        phone = self.new_client()
+        self.login("owner", "owner-password", 428, client=phone)
+        owner = {"username": "owner", "password": "owner-password"}
+        self.assertEqual(phone.post("/api/login", json=owner | {"code": wrong}).status_code, 412)
+        self.assertEqual(phone.post("/api/login", json=owner | {"code": totp_code(secret, int(time() // 30))}).status_code, 200)
+        self.assertEqual(self.post("/api/security/logout-others")["ended"], 2)
+        self.get("/api/session", expected=401, client=other)
+        self.assertEqual(len(self.get("/api/security")["sessions"]), 1)
+
+        account = {"current": "owner-password", "password": "new-owner-password", "confirm": "new-owner-password"}
+        self.post("/api/settings/password", account)  # proving the password again needs no code
+        self.call("DELETE", "/api/security/totp", {"code": wrong}, expected=400)
+        self.call("DELETE", "/api/security/totp", {"code": totp_code(secret, int(time() // 30))})
+        self.login("owner", "new-owner-password", client=self.new_client())
 
     def test_operator_manages_accounts_and_sees_no_shop(self):
         self.login("fixture", "fixture-password")

@@ -9,6 +9,9 @@ export const optionalVnd = (value: number | null | undefined) => (value === null
 export const stock = (value: number | null) => (value === null ? "∞" : String(value));
 
 /** "16/12/2026 13:46" in Vietnam time (GMT+7) for a Unix time in seconds. */
+/** Who a market listing comes from: the seller's bot, or the admin's source when it has none. */
+export const sellerLabel = (bot: string) => (bot ? `@${bot}` : "Nguồn hàng");
+
 export function dateLabel(stamp: number | null | undefined) {
   if (stamp === null || stamp === undefined) return "—";
   const date = new Date((stamp + 7 * 3600) * 1000);
@@ -18,7 +21,12 @@ export function dateLabel(stamp: number | null | undefined) {
 
 export function usdt(amount: number | null | undefined, rate: number | null | undefined) {
   if (amount === null || amount === undefined || !rate) return "—";
-  return (amount / rate).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " USDT";
+  return (
+    (amount / rate).toLocaleString("en-US", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }) + " USDT"
+  );
 }
 
 /** Lowercase words without Vietnamese accents, as the backend's search_text: "Gói GPT" → "goi gpt". */

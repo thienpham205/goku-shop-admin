@@ -28,7 +28,11 @@ export function BotConfig() {
       <PageHeading title="Cấu hình bot" />
       <Tabs
         label="Cấu hình"
-        items={Object.entries(data.tabs).map(([key, label]) => ({ to: `/bot-config?tab=${key}`, label, current: key === tab }))}
+        items={Object.entries(data.tabs).map(([key, label]) => ({
+          to: `/bot-config?tab=${key}`,
+          label,
+          current: key === tab,
+        }))}
       />
       {tab === "guide" ? <Guide /> : tab === "featured" ? <Featured /> : <BotSettings key={tab} tab={tab} info={data} reloadInfo={reload} />}
     </>
@@ -67,12 +71,29 @@ function Setup() {
   );
 }
 
-type Field = { key: string; label: string; kind: string; limit: number; help: string; advanced: boolean; value: string | boolean; stored: boolean };
+type Field = {
+  key: string;
+  label: string;
+  kind: string;
+  limit: number;
+  help: string;
+  advanced: boolean;
+  value: string | boolean;
+  stored: boolean;
+};
 
 function BotSettings({ tab, info, reloadInfo }: { tab: string; info: BotInfo; reloadInfo: () => void }) {
-  const { data, error, status, reload } = useApi<{ label: string; note: string; fields: Field[]; banks: string[] }>(`/bot/config/${tab}`);
+  const { data, error, status, reload } = useApi<{
+    label: string;
+    note: string;
+    fields: Field[];
+    banks: string[];
+  }>(`/bot/config/${tab}`);
   const { notice, run } = useNotice();
-  const [check, setCheck] = useState<{ username: string; webhook: boolean } | null>(null);
+  const [check, setCheck] = useState<{
+    username: string;
+    webhook: boolean;
+  } | null>(null);
   const runtime = info.runtime;
 
   const save = (event: FormEvent<HTMLFormElement>) => {
@@ -204,7 +225,10 @@ function BotSettings({ tab, info, reloadInfo }: { tab: string; info: BotInfo; re
 
 type FeaturedData = {
   featured: { ref: string; name: string; brand: string; status: string }[];
-  preview: { brands: string[]; picks: { brand: string; text: string }[] };
+  preview: {
+    brands: { key: string; label: string }[];
+    picks: { brand: string; text: string }[];
+  };
   choices: { ref: string; name: string; brand: string; price_label: string }[];
 };
 
@@ -220,9 +244,22 @@ function Featured() {
   if (!data) return <Pending error={error} status={status} />;
 
   const change = (action: string, product: string) => run(() => post("/bot/featured", { action, product }), undefined, reload);
+  const brands = data.preview.brands;
+  const move = (index: number, other: number) => {
+    const order = brands.map((brand) => brand.key);
+    [order[index], order[other]] = [order[other], order[index]];
+    run(() => put("/bot/folders", { order }), "Đã đổi thứ tự thư mục.", reload);
+  };
   const search = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    navigate("/bot-config" + query({ tab: "featured", view: "add", q: formValues(event.currentTarget).q }));
+    navigate(
+      "/bot-config" +
+        query({
+          tab: "featured",
+          view: "add",
+          q: formValues(event.currentTarget).q,
+        }),
+    );
   };
   const term = searchText(q);
   const choices = data.choices.filter((item) => !term || searchText(`${item.name} ${item.brand}`).includes(term));
@@ -235,13 +272,13 @@ function Featured() {
         <section className="panel bot-preview">
           <h2>Menu danh mục trên bot</h2>
           <p className="context">Bot hiện các thương hiệu còn hàng, rồi tới từng sản phẩm nổi bật còn hàng.</p>
-          {!data.preview.brands.length && <p>Bot chưa có sản phẩm còn hàng.</p>}
+          {!brands.length && <p>Bot chưa có sản phẩm còn hàng.</p>}
           <div className="bot-keyboard">
             <div className="bot-brands">
-              {data.preview.brands.map((brand) => (
-                <span key={brand}>
-                  <BrandMark label={brand} />
-                  <b>{brand}</b>
+              {brands.map((brand) => (
+                <span key={brand.key}>
+                  <BrandMark label={brand.label} />
+                  <b>{brand.label}</b>
                 </span>
               ))}
             </div>
@@ -254,13 +291,49 @@ function Featured() {
               ))}
             </div>
           </div>
+          {brands.length > 1 && (
+            <>
+              <h2>Thứ tự thư mục</h2>
+              <p className="context">Bấm ↑ ↓ để đổi thứ tự nút thương hiệu khách thấy trên bot.</p>
+              <ol className="pick-list">
+                {brands.map((brand, index) => (
+                  <li key={brand.key}>
+                    <span className="pick-index">{index + 1}</span>
+                    <BrandMark label={brand.label} />
+                    <span>{brand.label}</span>
+                    <div className="pick-actions">
+                      {index > 0 && (
+                        <button className="secondary" aria-label={`Đưa ${brand.label} lên`} onClick={() => move(index, index - 1)}>
+                          ↑
+                        </button>
+                      )}
+                      {index < brands.length - 1 && (
+                        <button className="secondary" aria-label={`Đưa ${brand.label} xuống`} onClick={() => move(index, index + 1)}>
+                          ↓
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            </>
+          )}
         </section>
         <div>
           <Tabs
             label="Sản phẩm nổi bật"
             items={[
-              { to: "/bot-config?tab=featured", label: "Sản phẩm nổi bật", current: view === "", count: count || undefined },
-              { to: "/bot-config?tab=featured&view=add", label: "Thêm sản phẩm", current: view === "add" },
+              {
+                to: "/bot-config?tab=featured",
+                label: "Sản phẩm nổi bật",
+                current: view === "",
+                count: count || undefined,
+              },
+              {
+                to: "/bot-config?tab=featured&view=add",
+                label: "Thêm sản phẩm",
+                current: view === "add",
+              },
             ]}
           />
           {view === "add" ? (
@@ -360,8 +433,8 @@ function Guide() {
           sau 5 phút sẽ tự hủy.
         </li>
         <li>
-          <strong>Kết nối nguồn hàng.</strong> Nhập khóa API ở tab <Link to="/bot-config?tab=supplier">Nguồn hàng</Link>. Bot đồng bộ giá và tồn kho, mua
-          hàng tự động khi khách thanh toán.
+          <strong>Nhập hàng từ chợ.</strong> Nạp USDT vào ví chợ ở <Link to="/market?tab=wallet">Chợ › Ví chợ</Link>, rồi ở tab Sản phẩm trên chợ bấm
+          Lấy xuống treo và đặt giá bán. Gói Nguồn hàng được mua tự động khi khách thanh toán, ví chợ bị trừ giá nguồn.
         </li>
         <li>
           <strong>Nạp USDT (tùy chọn).</strong> Ở tab <Link to="/bot-config?tab=binance">Binance</Link>, dùng API key chỉ đọc, Binance Pay ID và tỷ giá VND

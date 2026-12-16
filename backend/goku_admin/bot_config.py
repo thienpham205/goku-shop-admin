@@ -37,10 +37,6 @@ CONFIG_TABS = {
         ("BINANCE_USDT_VND_RATE", "Số VND cộng vào ví cho 1 USDT", "text", 9),
         ("BINANCE_BEP20_ENABLED", "Bật nạp USDT qua BEP20", "checkbox", 1),
     )),
-    "supplier": ("Nguồn hàng", (
-        ("CANBOSO_API_KEY", "Khóa API nguồn hàng", "password", 384),
-        ("CANBOSO_SYNC_SECONDS", "Khoảng đồng bộ tự động (giây, 0 để đồng bộ thủ công)", "text", 9),
-    )),
     # Shown on the Settings page; the bot sends these to the admin IDs in Telegram.
     "notifications": ("Thông báo cho quản trị viên", (
         ("NOTIFY_ORDERS", "Tất cả đơn hàng", "checkbox", 1),
@@ -49,7 +45,7 @@ CONFIG_TABS = {
     )),
 }
 # The tabs of the bot configuration page; featured products and the guide are not .env settings.
-BOT_CONFIG_TABS = ({key: CONFIG_TABS[key][0] for key in ("telegram", "sepay", "binance", "supplier")}
+BOT_CONFIG_TABS = ({key: CONFIG_TABS[key][0] for key in ("telegram", "sepay", "binance")}
                    | {"featured": "Sản phẩm nổi bật", "guide": "Hướng dẫn nhanh"})
 # Switches the bot treats as on while the .env does not mention them.
 DEFAULT_ON = frozenset({"CATALOG_BRAND_LOGOS", "NOTIFY_ORDERS", "NOTIFY_WARRANTY", "NOTIFY_SOLDOUT"})
@@ -67,7 +63,6 @@ FIELD_PATTERNS = {
     "SEPAY_QR_PREFIX": r"[A-Za-z0-9_-]+",
     "BINANCE_PAY_ID": r"[0-9]{4,32}",
     "BINANCE_USDT_VND_RATE": r"[1-9][0-9]{0,8}",
-    "CANBOSO_SYNC_SECONDS": r"[0-9]{1,9}",
 }
 
 
@@ -155,8 +150,6 @@ def clean_settings(tab, fields):
         if kind == "password" and not value:
             continue
         pattern = FIELD_PATTERNS.get(key)
-        if key == "CANBOSO_SYNC_SECONDS" and not value:
-            value = "900"
         if (len(value) > limit or "\x00" in value or (kind != "textarea" and len(value.splitlines()) > 1)
                 or (kind == "checkbox" and value not in {"0", "1"})
                 or (pattern and value and not re.fullmatch(pattern, value))):

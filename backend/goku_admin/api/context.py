@@ -13,7 +13,7 @@ from app.services.shop import ShopStore
 from ..auth import AdminAuth, session_from_cookie
 from ..bot_config import BotConfiguration
 from ..tenants import TenantBots
-from .common import ATTENTION_STATES, fail, marks, open_catalog, own_products, read_catalog
+from .common import ATTENTION_STATES, fail, marks, own_products
 
 
 @dataclass
@@ -54,6 +54,10 @@ class Workspace:
     def market(self):
         return closing(Market(self.site.tenants.root / "market.sqlite3"))
 
+    def events_seen(self, store):
+        """The last source catalog event this shop has seen: the catalog is shared, so each shop keeps its own mark."""
+        return int(store.settings().get("events_seen") or 0)
+
     def bot_configuration(self):
         return BotConfiguration(self.database, managed=self.tenant is not None)
 
@@ -77,13 +81,13 @@ class Workspace:
         return self.bot_value("SHOP_NAME") or f"@{self.tenant.username}", self.tenant.username
 
     def shop_products(self, store):
-        """(products, own rows, market listings by product id, catalog time): own stock, then what the shop took
-        from the market, then the source catalog."""
+        """(products, own rows, market listings by product id, source catalog time): own stock, then what the shop
+        took from the market, the admin's source goods included."""
         mine, own = own_products(store)
         with self.market() as market:
             resold = market.products(self.account.username)
-        updated, catalog = read_catalog(self.database)
-        return mine + [product for product, _ in resold] + catalog, own, {p.product_id: l for p, l in resold}, updated
+            updated = market.source.load()[0]
+        return mine + [product for product, _ in resold], own, {p.product_id: l for p, l in resold}, updated
 
     def attention(self):
         """Badge counts for the sidebar."""
@@ -93,8 +97,9 @@ class Workspace:
             waiting = store.db.execute(f"SELECT count(*) FROM bank_orders WHERE state IN ({marks(ATTENTION_STATES)})",
                                        ATTENTION_STATES).fetchone()[0]
             warranty = store.db.execute("SELECT count(*) FROM warranty_requests WHERE state='open'").fetchone()[0]
-        with closing(open_catalog(self.database)) as catalog:
-            unseen = catalog.unseen()
+            seen = self.events_seen(store)
+        with self.market() as market:
+            unseen = market.source.db.execute("SELECT count(*) FROM catalog_events WHERE id>?", (seen,)).fetchone()[0]
         return {"orders": waiting + warranty, "notifications": unseen}
 
 

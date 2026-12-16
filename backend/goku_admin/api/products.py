@@ -23,6 +23,7 @@ class NewProduct(BaseModel):
     description: str = Field("", max_length=4000)
     guide: str = Field("", max_length=12000)
     items: str = Field("", max_length=MAX_ITEMS_TEXT)
+    kind: str = Field("account", max_length=10)
 
 
 class ProductChange(BaseModel):
@@ -34,6 +35,8 @@ class ProductChange(BaseModel):
     guide: str = Field("", max_length=12000)
     sale_price: str = Field("", max_length=40)
     limit: str = Field("", max_length=20)
+    kind: str = Field("account", max_length=10)
+    ctv_price: str = Field("", max_length=40)
 
 
 class Visibility(BaseModel):
@@ -83,6 +86,7 @@ def create(body: NewProduct, work: Workspace = Depends(shop)):
     with work.store() as store:
         store.upsert_product(sku, title, amount)
         store.set_details(sku, *details)
+        store.set_kind(sku, body.kind)
         if items:
             store.add_stock(sku, items)
     return {"ref": source_ref(OWN_PREFIX + sku)}
@@ -104,7 +108,7 @@ def detail(reference: str, work: Workspace = Depends(shop)):
                 LEFT JOIN orders AS o ON o.item_id=i.id WHERE i.sku=? ORDER BY o.id IS NOT NULL, i.id DESC LIMIT 300
             """, (row["sku"],)).fetchall()
             sold = store.db.execute("SELECT 1 FROM orders WHERE sku=? LIMIT 1", (row["sku"],)).fetchone() is not None
-            result["own"] = {"name": row["name"], "price": row["price"], "category": row["category"] or "",
+            result["own"] = {"name": row["name"], "price": row["price"], "category": row["category"] or "", "kind": row["kind"],
                              "description": row["description"], "guide": row["guide"], "sold": sold, "items": [
                                  {"id": item["id"], "content": item["content"], "created": item["created"],
                                   # a market sale names its row mkt-…; a shop order names it CODE-n
@@ -120,22 +124,26 @@ def update(reference: str, body: ProductChange, work: Workspace = Depends(shop))
         product, offer, row, listing = entry(work, store, reference)
         orders = BankOrders(store)
         try:
+            ctv_price = parse_price(body.ctv_price, optional=True)
             if row:
                 name, price = parse_name(body.name), parse_price(body.price)
                 details = parse_details(body.category, body.description, body.guide)
                 with store.db:
                     store.db.execute("UPDATE products SET name=?, price=? WHERE sku=?", (name, price, row["sku"]))
                 store.set_details(row["sku"], *details)
-                orders.save_offer(product.product_id, price, None, None)  # featured stays as chosen in Cấu hình bot
+                store.set_kind(row["sku"], body.kind)
+                # featured stays as chosen in Cấu hình bot
+                orders.save_offer(product.product_id, price, None, None, None, ctv_price)
             else:
                 cap = body.limit.strip()
                 if cap and (not cap.isdigit() or int(cap) > 100_000):
                     raise ValueError("Giới hạn bán cần là số từ 0 đến 100.000.")
                 sale_price = parse_price(body.sale_price, optional=listing is None)
-                if listing and sale_price < listing["min_price"]:
-                    raise ValueError(f"Giá bot cần từ {vnd(listing['min_price'])} trở lên: đó là giá tối thiểu "
+                if listing and min(sale_price, ctv_price or sale_price) < listing["min_price"]:
+                    raise ValueError(f"Giá bot và giá CTV cần từ {vnd(listing['min_price'])} trở lên: đó là giá tối thiểu "
                                      "người bán cho phép treo.")
-                orders.save_offer(product.product_id, sale_cost(product) or 0, int(cap) if cap else None, None, sale_price)
+                orders.save_offer(product.product_id, sale_cost(product) or 0, int(cap) if cap else None, None, sale_price,
+                                  ctv_price)
         except ValueError as error:
             fail(400, str(error))
     return {}

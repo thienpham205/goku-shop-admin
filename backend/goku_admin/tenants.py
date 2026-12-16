@@ -53,6 +53,8 @@ class TenantBots:
                     created INTEGER NOT NULL
                 )
             """)
+            # Two-step sign-in secrets of any account, the operator's included.
+            db.execute("CREATE TABLE IF NOT EXISTS totp (username TEXT PRIMARY KEY, secret TEXT NOT NULL)")
 
     def connect(self):
         return sqlite3.connect(self.root / "tenants.sqlite3", timeout=5)
@@ -112,6 +114,19 @@ class TenantBots:
     def account(self, username):
         with closing(self.connect()) as db:
             return db.execute("SELECT verifier, locked FROM accounts WHERE username=?", (username,)).fetchone()
+
+    def totp_secret(self, username):
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT secret FROM totp WHERE username=?", (username,)).fetchone()
+        return row[0] if row else ""
+
+    def set_totp(self, username, secret):
+        with closing(self.connect()) as db, db:
+            if secret:
+                db.execute("INSERT INTO totp VALUES (?, ?) ON CONFLICT(username) DO UPDATE SET secret=excluded.secret",
+                           (username, secret))
+            else:
+                db.execute("DELETE FROM totp WHERE username=?", (username,))
 
     def accounts(self):
         with closing(self.connect()) as db:

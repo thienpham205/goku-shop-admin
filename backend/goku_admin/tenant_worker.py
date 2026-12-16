@@ -10,7 +10,12 @@ import sys
 from threading import Event
 from time import monotonic
 
+from app.services.market import Market
+from app.services.supplier import CatalogError
+
 from .tenants import TenantBots
+
+SOURCE_SYNC_SECONDS = 300
 
 
 def bot_environment(tenant):
@@ -20,6 +25,19 @@ def bot_environment(tenant):
         # The market database sits beside the tenant directories, in the registry root.
         "MARKET_DB": str(tenant.directory.parent / "market.sqlite3"), "MARKET_ACCOUNT": tenant.owner,
     }
+
+
+def sync_source(root):
+    """Refresh the admin's source catalog and its market listings for every bot; returns how long to wait extra."""
+    try:
+        with closing(Market(root / "market.sqlite3")) as market:
+            market.sync_source()
+    except CatalogError as error:
+        print(f"Chưa đồng bộ được nguồn hàng: {error}", flush=True)
+        return error.retry_after
+    except sqlite3.Error as error:
+        print(f"Chưa đồng bộ được nguồn hàng: {error}", flush=True)
+    return 0
 
 
 class Supervisor:
@@ -107,9 +125,12 @@ def main():
     with closing(sqlite3.connect(registry.root / "worker-lock.sqlite3", timeout=0)) as lock:
         lock.execute("BEGIN IMMEDIATE")
         supervisor = Supervisor(registry, bot_source)
+        next_sync = 0
         try:
             while not shutdown.is_set():
                 supervisor.reconcile()
+                if monotonic() >= next_sync:
+                    next_sync = monotonic() + SOURCE_SYNC_SECONDS + sync_source(registry.root)
                 shutdown.wait(2)
         finally:
             supervisor.close()

@@ -14,7 +14,7 @@ from .common import brand_label, fail, find_product, is_hidden
 from .context import Workspace, shop, workspace
 
 router = APIRouter()
-SETTING_TABS = ("telegram", "sepay", "binance", "supplier")
+SETTING_TABS = ("telegram", "sepay", "binance")
 QR_BANKS = ("MBBank", "Vietcombank", "TPBank", "Techcombank", "VietinBank", "BIDV", "ACB", "VPBank", "Sacombank",
             "VIB", "MSB", "SHB", "HDBank", "OCB", "SeABank", "Agribank", "LPBank", "Eximbank", "NamABank", "KienLongBank")
 ADVANCED = {"SHOP_NAME", "ADMIN_IDS", "ANNOUNCE_CHAT"}
@@ -31,7 +31,6 @@ NOTES = {
     "telegram": "Token từ BotFather là trường duy nhất cần thiết để kết nối bot với Telegram.",
     "sepay": "Nhập mã ngân hàng và số tài khoản dùng để tạo QR. UUID và token dùng để đối soát giao dịch SePay.",
     "binance": "Dùng khóa có quyền đọc. Khi bật BEP20, bot lấy địa chỉ nhận từ chính tài khoản Binance đã kết nối.",
-    "supplier": "Mỗi cửa hàng đồng bộ danh mục với khóa nguồn hàng của chính tài khoản đó.",
 }
 RUN_STATES = {"starting": "Đang khởi động", "running": "Đang nhận cập nhật Telegram", "stopping": "Đang dừng",
               "stopped": "Đã dừng", "error": "Bot gặp lỗi khi chạy. Hệ thống sẽ thử lại."}
@@ -52,6 +51,10 @@ class Settings(BaseModel):
 class FeaturedChange(BaseModel):
     action: str = Field(max_length=10)
     product: str = Field(max_length=40)
+
+
+class FolderOrder(BaseModel):
+    order: list[str] = Field(max_length=len(BRANDS))
 
 
 @router.get("/bot")
@@ -172,6 +175,7 @@ def featured(work: Workspace = Depends(shop)):
         products, own, sources, _ = work.shop_products(store)
         offers, ids = orders.offers(), orders.featured()
         stock = bot_stock(products, own, orders, offers)
+        order = (store.settings().get("brand_order") or "").split(",")
     by_id = {product.product_id: product for product in products}
     counts = dict((product.product_id, count) for product, count in stock)
 
@@ -199,8 +203,19 @@ def featured(work: Workspace = Depends(shop)):
     choices = [{"ref": source_ref(product.product_id), "name": product.name, "brand": brand(product),
                 "price_label": price_label(product, offers.get(product.product_id))}
                for product, _ in sorted(stock, key=lambda item: item[0].name.casefold()) if product.product_id not in ids]
-    return {"featured": rows, "preview": {"brands": [BRANDS[key] for key in sorted(keys, key=brand_sort_key)], "picks": picks},
+    brands = sorted(keys, key=lambda key: (order.index(key) if key in order else len(order), brand_sort_key(key)))
+    return {"featured": rows, "preview": {"brands": [{"key": key, "label": BRANDS[key]} for key in brands], "picks": picks},
             "choices": choices}
+
+
+@router.put("/bot/folders")
+def save_folders(body: FolderOrder, work: Workspace = Depends(shop)):
+    """The order of the brand buttons in the bot's catalog menu; brands left out follow in the default order."""
+    if any(key not in BRANDS for key in body.order):
+        fail(400, "Thương hiệu không hợp lệ.")
+    with work.store() as store:
+        store.save_settings({"brand_order": ",".join(dict.fromkeys(body.order))})
+    return {}
 
 
 @router.post("/bot/featured")

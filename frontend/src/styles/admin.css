@@ -250,6 +250,7 @@ td small { display: block; padding-top: 3px; }
 .bot-keyboard { display: grid; gap: 4px; padding: 8px; border-radius: 12px; background: #0e1621; }
 .bot-brands { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
 .bot-picks { display: grid; gap: 4px; }
+.bot-keyboard + h2 { margin-top: 28px; }
 .bot-keyboard > div > span { display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; min-height: 34px; padding: 4px 6px; border-radius: 7px; background: #1e2c3a; color: #fff; font-size: .74rem; }
 .bot-keyboard b { overflow: hidden; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
 .bot-keyboard svg, .bot-keyboard .brand-letter { flex: none; width: 16px; height: 16px; }

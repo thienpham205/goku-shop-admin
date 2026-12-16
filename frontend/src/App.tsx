@@ -11,6 +11,7 @@ import { Broadcast, Notifications } from "./pages/Messages";
 import { OrderDetail, Orders, Warranty } from "./pages/Orders";
 import { NewProduct, ProductDetail, Products } from "./pages/Products";
 import { Revenue } from "./pages/Revenue";
+import { SecurityPage } from "./pages/Security";
 import { Settings } from "./pages/Settings";
 import { Tools } from "./pages/Tools";
 import { UserDetail, Users, Wallets } from "./pages/Users";
@@ -82,6 +83,7 @@ function OperatorRoutes() {
       <Route path="/" element={<Users />} />
       <Route path="/users/:username" element={<UserDetail />} />
       <Route path="/wallets" element={<Wallets />} />
+      <Route path="/security" element={<SecurityPage />} />
       <Route path="*" element={<NotFound />} />
     </Routes>
   );

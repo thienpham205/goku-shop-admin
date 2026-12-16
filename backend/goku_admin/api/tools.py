@@ -6,23 +6,13 @@ from fastapi import APIRouter, Depends
 
 from app.bot.navigation import search_text
 from app.services.payments.sepay_orders import VN_TIME
-from app.services.supplier import CatalogError, fetch_balance
 
 from .common import REVENUE_STATES, customer_json, marks
 from .context import Workspace, shop
 
 router = APIRouter()
-
-
-def supplier_balance(work):
-    """The balance at the source in VND, or the reason it could not be read."""
-    key = work.bot_value("CANBOSO_API_KEY")
-    if not key:
-        return None, "Chưa có khóa nguồn hàng trong Cấu hình bot › Nguồn hàng."
-    try:
-        return fetch_balance(key), ""
-    except CatalogError as error:
-        return None, str(error)
+SNAPSHOTS = """CREATE TABLE IF NOT EXISTS asset_snapshots (
+    day TEXT PRIMARY KEY, market INTEGER, wallets INTEGER NOT NULL, owed INTEGER NOT NULL, net INTEGER)"""
 
 
 @router.get("/tools/assets")
@@ -40,9 +30,22 @@ def assets(work: Workspace = Depends(shop)):
             SELECT coalesce(sum(cost), 0), count(*) FROM bank_orders
             WHERE state IN ('paid', 'sending', 'supplier_pending', 'awaiting_supplier_funds')
         """).fetchone()
-    supplier, error = supplier_balance(work)
-    return {"supplier": supplier, "error": error, "wallets": wallets, "owed": owed, "owed_count": owed_count,
-            "net": supplier - wallets - owed if supplier is not None else None, "rate": work.usdt_rate(),
+    # The shop buys every product it does not stock itself through the market wallet.
+    with work.market() as market:
+        balance = market.balance(work.account.username)
+    net = balance - wallets - owed
+    # shortcut: a day is recorded only when someone opens this page; snapshot from the bot loop if days go missing
+    with work.store() as store:
+        with store.transaction():
+            store.db.execute(SNAPSHOTS)
+            store.db.execute("""
+                INSERT INTO asset_snapshots VALUES (?, ?, ?, ?, ?) ON CONFLICT(day) DO UPDATE
+                SET market=excluded.market, wallets=excluded.wallets, owed=excluded.owed, net=excluded.net
+            """, (today.strftime("%Y-%m-%d"), balance, wallets, owed, net))
+        history = [dict(row) for row in store.db.execute(
+            "SELECT day, market, wallets, owed, net FROM asset_snapshots ORDER BY day DESC LIMIT 60")]
+    return {"market": balance, "wallets": wallets, "owed": owed, "owed_count": owed_count,
+            "net": net, "rate": work.usdt_rate(), "history": history,
             "revenue_day": revenue_day, "revenue_month": revenue_month, "profit_month": profit_month}
 
 
