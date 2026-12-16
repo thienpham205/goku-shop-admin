@@ -6,7 +6,7 @@ After=network-online.target
 [Service]
 User=goku-shop
 Group=goku-shop
-WorkingDirectory=/opt/goku-shop/admin
+WorkingDirectory=/opt/goku-shop/admin/backend
 Environment=TENANT_ROOT=/var/lib/goku-shop/tenants
 Environment=BOT_SOURCE=/opt/goku-shop/bot
 ExecStart=/opt/goku-shop/admin/.venv/bin/python -X utf8 -B -m goku_admin.tenant_worker

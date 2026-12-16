@@ -1,0 +1,147 @@
+"""Shared helpers for the API: catalog access, input validation and JSON shapes."""
+
+from contextlib import closing
+import json
+from math import inf
+import re
+from urllib.parse import urlencode
+from urllib.request import build_opener
+
+from fastapi import HTTPException
+
+from app.bot.navigation import BRAND_KEYS, BRANDS, product_brand
+from app.services.payments.sepay_orders import shop_price
+from app.services.supplier import OWN_PREFIX, NoRedirect, SupplierCatalog, SupplierProduct, sale_cost, source_ref
+
+MAX_PRICE = 1_000_000_000
+MAX_DESCRIPTION, MAX_GUIDE = 1_000, 3_000  # the guide goes out as one Telegram message (4096 characters)
+CUSTOMER_ID = re.compile(r"[1-9][0-9]{0,15}")
+PAGE_SIZE = 40
+# Orders whose money was received and not handed back to the buyer.
+REVENUE_STATES = ("paid", "sending", "fulfilled", "supplier_pending", "awaiting_supplier_funds")
+# Orders the shop has to look at: paid but not delivered, waiting for supplier money, or to reconcile.
+ATTENTION_STATES = ("paid", "awaiting_supplier_funds", "review")
+MAX_PHOTO = 5 * 1024 * 1024
+IMAGE_TYPES = {b"\xff\xd8\xff": "image/jpeg", b"\x89PNG\r\n\x1a\n": "image/png"}
+STATE_TONES = {"fulfilled": "success", "credited": "success", "review": "attention", "pending": "attention",
+               "awaiting_supplier_funds": "attention", "paid": "attention", "processing": "progress",
+               "sending": "progress", "supplier_pending": "progress"}
+
+
+def fail(status, message):
+    raise HTTPException(status, message)
+
+
+def vnd(value):
+    return f"{value:,}".replace(",", ".") + " ₫"
+
+
+def stock_json(count):
+    """Units left, or None for a source that reports no limit (JSON has no infinity)."""
+    return None if count == inf else count
+
+
+def marks(values):
+    return ",".join("?" * len(values))
+
+
+def open_catalog(database):
+    return SupplierCatalog(database.with_name("canboso.sqlite3"))
+
+
+def read_catalog(database):
+    with closing(open_catalog(database)) as catalog:
+        return catalog.load()
+
+
+def own_products(store):
+    """The shop's own stock as the bot lists it, with the stored rows by product id."""
+    rows = store.products(include_hidden=True, limit=-1)
+    products = [SupplierProduct(OWN_PREFIX + row["sku"], row["name"], "account", str(row["price"]), "VND", row["stock"], "")
+                for row in rows]
+    return products, {OWN_PREFIX + row["sku"]: row for row in rows}
+
+
+def brand_label(product, row=None):
+    """The category the bot lists a product under: the one chosen for the shop's own stock, else guessed from the name."""
+    return row["category"] if row and row["category"] in BRAND_KEYS else BRANDS[product_brand(product.name)]
+
+
+def find_product(reference, products):
+    return next((product for product in products if source_ref(product.product_id) == reference), None)
+
+
+def is_hidden(product, offer, own):
+    row = own.get(product.product_id)
+    return not row["active"] if row else bool(offer and offer["stock_limit"] == 0)
+
+
+def product_json(product, offer, own, orders, listing=None):
+    """One product as the product list and pickers show it."""
+    row = own.get(product.product_id)
+    return {"ref": source_ref(product.product_id), "name": product.name, "brand": brand_label(product, row or listing),
+            "source": "own" if row else "market" if listing else "supplier", "bot": listing["bot"] if listing else "",
+            "listing": listing["id"] if listing else None,
+            "price": shop_price(product, offer), "price_label": product.price_label(), "source_price": sale_cost(product),
+            "sale_price": offer["sale_price"] if offer else None, "remaining": stock_json(orders.remaining(product, offer)),
+            "stock": stock_json(product.stock), "hidden": is_hidden(product, offer, own),
+            "featured": bool(offer and offer["featured"])}
+
+
+def customer_json(row):
+    """The buyer columns a query selected: buyer, display_name and username."""
+    return {"buyer": row["buyer"], "name": row["display_name"] or "", "username": row["username"] or "",
+            "known": row["display_name"] is not None}
+
+
+def parse_price(value, *, optional=False):
+    value = (value or "").strip().replace(".", "")
+    if optional and not value:
+        return None
+    if not re.fullmatch(r"[0-9]{1,10}", value) or not 1_000 <= int(value) <= MAX_PRICE:
+        raise ValueError("Giá cần là số nguyên từ 1.000 đến 1.000.000.000 VND.")
+    return int(value)
+
+
+def parse_name(value):
+    value = (value or "").strip()
+    if not 1 <= len(value) <= 120 or not value.isprintable():
+        raise ValueError("Tên sản phẩm cần từ 1 đến 120 ký tự trên một dòng.")
+    return value
+
+
+def parse_details(category, description, guide):
+    """Category label (empty for the name's brand), description and usage guide from a product form."""
+    category, description, guide = ((value or "").replace("\r\n", "\n").strip() for value in (category, description, guide))
+    if category and category not in BRAND_KEYS:
+        raise ValueError("Danh mục chưa hợp lệ.")
+    if len(description) > MAX_DESCRIPTION or len(guide) > MAX_GUIDE:
+        raise ValueError(f"Mô tả tối đa {MAX_DESCRIPTION} ký tự, hướng dẫn tối đa {MAX_GUIDE} ký tự.")
+    return category, description, guide
+
+
+def parse_items(value, *, optional=False):
+    items = list(dict.fromkeys(line.strip() for line in (value or "").splitlines() if line.strip()))
+    if (not items and not optional) or len(items) > 2_000 or any(len(item) > 1_000 for item in items):
+        raise ValueError("Nhập mỗi tài khoản một dòng, tối đa 2.000 dòng và 1.000 ký tự mỗi dòng.")
+    return items
+
+
+def image_type(data):
+    return next((kind for magic, kind in IMAGE_TYPES.items() if data.startswith(magic)), None)
+
+
+def telegram_photo(token, file_id):
+    """Download a photo a customer sent the bot, through the bot's own token."""
+    opener = build_opener(NoRedirect())
+    with opener.open(f"https://api.telegram.org/bot{token}/getFile?" + urlencode({"file_id": file_id}), timeout=5) as response:
+        data = json.load(response)
+    path = data.get("result", {}).get("file_path", "") if isinstance(data, dict) and data.get("ok") else ""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}/[A-Za-z0-9_.-]{1,128}", path) or ".." in path:
+        raise ValueError("Telegram không trả về tệp ảnh.")
+    with opener.open(f"https://api.telegram.org/file/bot{token}/{path}", timeout=10) as response:
+        body = response.read(MAX_PHOTO + 1)
+    kind = image_type(body)
+    if len(body) > MAX_PHOTO or kind is None:
+        raise ValueError("Tệp ảnh không hợp lệ.")
+    return body, kind
