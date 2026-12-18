@@ -492,6 +492,10 @@ class ShopApiTests(ShopTestCase):
         self.orders.record_topup(self.orders.create_topup(200, 42_000)["code"], ("t1", 42_000, 0))
         _, order = self.orders.create_wallet_order(200, product, 42_000, None, inputs={"customer_email": "a@b.vn"})
         with self.orders.db:
+            self.orders.db.execute("UPDATE bank_orders SET state='supplier_pending' WHERE code=?", (order["code"],))
+        self.assertEqual(self.get("/api/session")["attention"]["orders"], 1)  # a slot the source still works on
+        self.assertEqual(self.get("/api/orders?view=waiting")["counts"]["waiting"], 1)
+        with self.orders.db:
             self.orders.db.execute("UPDATE bank_orders SET state='manual' WHERE code=?", (order["code"],))
         self.assertEqual(self.get("/api/session")["attention"]["orders"], 1)
         self.post(f"/api/orders/{order['code']}/complete", {"reply": " "}, expected=400)

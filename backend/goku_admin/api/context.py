@@ -117,7 +117,8 @@ def site(request: Request) -> Site:
 def workspace(request: Request) -> Workspace:
     current = request.app.state.site
     token = session_from_cookie(request.headers.get("cookie", ""))
-    account = current.auth.active(token)
+    # The app shell asks for the session by itself every half minute: that alone must not keep it signed in.
+    account = current.auth.active(token, used=request.url.path != "/api/session")
     if not account:
         fail(401, "Phiên đăng nhập đã hết. Hãy đăng nhập lại.")
     return Workspace(current, account, token)

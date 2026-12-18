@@ -19,8 +19,9 @@ CUSTOMER_ID = re.compile(r"[1-9][0-9]{0,15}")
 PAGE_SIZE = 40
 # Orders whose money was received and not handed back to the buyer.
 REVENUE_STATES = ("paid", "sending", "fulfilled", "supplier_pending", "awaiting_supplier_funds")
-# Orders the shop has to look at: paid but not delivered, waiting for supplier money, or to reconcile.
-ATTENTION_STATES = ("paid", "awaiting_supplier_funds", "review", "manual")
+# Orders not finished yet: paid but not delivered, waiting for supplier money, to reconcile, or a slot or upgrade the
+# shop, a market seller or the source still works on.
+ATTENTION_STATES = ("paid", "awaiting_supplier_funds", "review", "manual", "supplier_pending")
 MAX_PHOTO = 5 * 1024 * 1024
 IMAGE_TYPES = {b"\xff\xd8\xff": "image/jpeg", b"\x89PNG\r\n\x1a\n": "image/png"}
 STATE_TONES = {"fulfilled": "success", "credited": "success", "review": "attention", "pending": "attention",

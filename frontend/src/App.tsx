@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 
-import { get, post } from "./api";
+import { type ApiError, get, post } from "./api";
 import { Layout } from "./components/Layout";
 import { AskHost, NotFound } from "./components/ui";
 import { BotConfig } from "./pages/BotConfig";
@@ -23,7 +23,8 @@ export function App() {
   // undefined while the first check runs, null when signed out
   const [session, setSession] = useState<Session | null | undefined>(undefined);
   const refresh = useCallback(() => {
-    get<Session>("/session").then(setSession, () => setSession(null));
+    // Only a refused session signs out; a lost connection or a restarting server keeps the page as it is.
+    get<Session>("/session").then(setSession, (error: ApiError) => setSession((old) => (error.status === 401 ? null : old ?? null)));
   }, []);
   const signOut = useCallback(() => {
     post("/logout").finally(() => setSession(null));
@@ -39,10 +40,12 @@ export function App() {
     window.addEventListener("session-expired", expired);
     document.addEventListener("visibilitychange", recheck);
     window.addEventListener("focus", recheck);
+    const timer = setInterval(recheck, 30_000); // new orders show on the badges without a page change
     return () => {
       window.removeEventListener("session-expired", expired);
       document.removeEventListener("visibilitychange", recheck);
       window.removeEventListener("focus", recheck);
+      clearInterval(timer);
     };
   }, [refresh]);
 

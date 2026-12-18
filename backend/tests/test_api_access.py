@@ -1,7 +1,7 @@
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import time
+from time import sleep, time
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -140,6 +140,16 @@ class AccessTests(ShopTestCase):
         self.get("/api/settings")  # this browser got a new session
         self.get("/api/settings", expected=401, client=self.new_client(cookies={"goku_admin_session": old}))
         self.login("owner", "owner-password", 401, client=self.new_client())
+
+    def test_asking_for_the_session_alone_does_not_keep_it_signed_in(self):
+        token = self.client.cookies.get("goku_admin_session")
+        idle = lambda: self.site.auth.sessions[token][2]
+        before = idle()
+        sleep(0.05)
+        self.get("/api/session")
+        self.assertEqual(idle(), before)
+        self.get("/api/settings")
+        self.assertGreater(idle(), before)
 
     def test_two_step_sign_in_and_signed_in_devices(self):
         self.assertEqual(totp_code("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 1), "287082")  # RFC 6238 test vector, T=59s

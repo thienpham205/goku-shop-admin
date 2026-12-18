@@ -160,7 +160,7 @@ class AdminAuth:
         finally:
             self.login_lock.release()
 
-    def active(self, token):
+    def active(self, token, *, used=True):
         with self.lock:
             session = self.sessions.get(token)
             now = monotonic()
@@ -168,7 +168,8 @@ class AdminAuth:
                 self.sessions.pop(token, None)
                 return None
             account, absolute_expiry, _, info = session
-            self.sessions[token] = (account, absolute_expiry, now + SESSION_IDLE, info | {"seen": int(time())})
+            if used:
+                self.sessions[token] = (account, absolute_expiry, now + SESSION_IDLE, info | {"seen": int(time())})
         if not account.is_admin:
             # A locked account or a reset password ends sessions that are already open.
             current = self.lookup(account.username)

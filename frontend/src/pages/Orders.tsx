@@ -5,6 +5,7 @@ import { post, query, useApi } from "../api";
 import { Holds } from "./Market";
 import { ask, Customer, Details, Icon, Metric, Metrics, Notice, PageHeading, Pager, Panel, Pending, Status, Table, Tabs, useNotice } from "../components/ui";
 import { dateLabel, formValues, optionalVnd, sellerLabel, vnd } from "../format";
+import { useSession } from "../session";
 
 type CustomerData = { buyer: number; name: string; username: string; known: boolean };
 type Order = {
@@ -94,6 +95,8 @@ function OrderList({ view }: { view: string }) {
     counts: Counts;
     customer: { buyer: number; name: string; known: boolean } | null;
   }>("/orders" + path);
+  const unfinished = useSession().session.attention.orders;
+  useEffect(reload, [unfinished, reload]); // an order came in or was finished: show it without a page change
   if (!data) return <Pending error={error} status={status} />;
 
   const filter = (event: FormEvent<HTMLFormElement>) => {
@@ -163,7 +166,7 @@ function OrderList({ view }: { view: string }) {
     </div>
   );
   const delivered = (order: Order) =>
-    order.delivery ? <code className="delivery-preview">{order.delivery.slice(0, 160)}</code> : <small>{order.cancel_requested ? "Đang hủy" : "Chưa giao"}</small>;
+    order.delivery ? <code className="delivery-preview">{order.delivery.slice(0, 160)}</code> : <small>{order.cancel_requested ? "Đang hủy" : order.state === "fulfilled" ? "Đã xong" : "Chưa giao"}</small>;
   const rows = data.rows.map((order, index) => [
     (page - 1) * size + index + 1,
     order.entry ? (
