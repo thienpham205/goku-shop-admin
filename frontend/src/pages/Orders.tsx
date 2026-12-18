@@ -2,8 +2,9 @@ import { type FormEvent, useEffect, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { post, query, useApi } from "../api";
-import { Customer, Details, Icon, Metric, Metrics, Notice, PageHeading, Pager, Panel, Pending, Status, Table, Tabs, useNotice } from "../components/ui";
-import { dateLabel, formValues, optionalVnd, vnd } from "../format";
+import { Holds } from "./Market";
+import { ask, Customer, Details, Icon, Metric, Metrics, Notice, PageHeading, Pager, Panel, Pending, Status, Table, Tabs, useNotice } from "../components/ui";
+import { dateLabel, formValues, optionalVnd, sellerLabel, vnd } from "../format";
 
 type CustomerData = { buyer: number; name: string; username: string; known: boolean };
 type Order = {
@@ -11,30 +12,43 @@ type Order = {
   title: string;
   inputs: string[];
   quantity: number;
-  amount: number;
+  /** Null for a wallet change in USDT, which has no VND value. */
+  amount: number | null;
+  /** A wallet deposit, or the admin's change of a wallet: listed with the orders but nothing to deliver. */
+  entry?: boolean;
   customer: CustomerData;
   state: string;
   state_label: string;
   tone: string;
   paid: number | null;
+  paid_label: string;
   method: string;
   created: number;
   paid_at: number | null;
   cancellable: boolean;
   cancel_requested: boolean;
+  delivery: string;
+  delivered_at: number | null;
+  /** The market seller's bot when the shop resold another seller's product. */
+  seller: string;
 };
 type Counts = { waiting: number; warranty: number };
 
 const PAGE_SIZES = [40, 100, 200, 500];
+const LIST_VIEWS = ["", "preorder", "waiting"];
+const MARKET_VIEWS = ["market", "hold"];
 
-function OrderTabs({ active, counts }: { active: string; counts: Counts }) {
+function OrderTabs({ active, counts }: { active: string; counts?: Counts }) {
   return (
     <Tabs
       label="Nhóm đơn hàng"
       items={[
         { to: "/orders", label: "Tất cả đơn hàng", current: active === "" },
-        { to: "/orders?view=waiting", label: "Đơn hàng chờ", current: active === "waiting", count: counts.waiting },
-        { to: "/warranty", label: "Đơn bảo hành", current: active === "warranty", count: counts.warranty },
+        { to: "/orders?view=preorder", label: "Đơn đặt trước", current: active === "preorder" },
+        { to: "/orders?view=waiting", label: "Đơn hàng chờ", current: active === "waiting", count: counts?.waiting },
+        { to: "/warranty", label: "Đơn bảo hành", current: active === "warranty", count: counts?.warranty },
+        { to: "/orders?view=market", label: "Đơn hàng chợ", current: active === "market" },
+        { to: "/orders?view=hold", label: "Đơn đang hold tiền", current: active === "hold" },
       ]}
     />
   );
@@ -48,17 +62,27 @@ const Inputs = ({ lines }: { lines: string[] }) => (
   </>
 );
 
+const Heading = () => <PageHeading title="Đơn hàng của bạn">Danh sách đơn hàng được tạo từ bot Telegram của bạn.</PageHeading>;
+
 export function Orders() {
   const [params] = useSearchParams();
+  const view = params.get("view") ?? "";
+  return MARKET_VIEWS.includes(view) ? <MarketOrders view={view} /> : <OrderList view={LIST_VIEWS.includes(view) ? view : ""} />;
+}
+
+function OrderList({ view }: { view: string }) {
+  const [params] = useSearchParams();
   const navigate = useNavigate();
+  const [open, setOpen] = useState(false);
   const filters = {
-    view: params.get("view") === "waiting" ? "waiting" : "",
+    view,
     q: params.get("q") ?? "",
     state: params.get("state") ?? "",
     buyer: params.get("buyer") ?? "",
     limit: params.get("limit") ?? "",
   };
   const page = Math.max(1, Number(params.get("page")) || 1);
+  const size = PAGE_SIZES.includes(Number(filters.limit)) ? Number(filters.limit) : PAGE_SIZES[0];
   const path = query({ ...filters, page });
   const { data, error, status, reload } = useApi<{
     rows: Order[];
@@ -76,69 +100,58 @@ export function Orders() {
     event.preventDefault();
     navigate("/orders" + query({ ...formValues(event.currentTarget), view: filters.view, buyer: filters.buyer }));
   };
-  const filtered = filters.q || filters.state in data.states || filters.buyer || filters.view;
+  const filtered = filters.q || filters.state in data.states || filters.buyer;
   const controls = (
     <form className="filters" onSubmit={filter} key={path}>
       <label className="search">
         <Icon name="search" />
-        <input name="q" aria-label="Tìm giao dịch" defaultValue={filters.q} placeholder="Tìm mã, tên, @username hoặc Telegram ID" />
+        <input name="q" type="search" aria-label="Tìm kiếm đơn hàng" defaultValue={filters.q} placeholder="Khách hàng, sản phẩm, mã đơn, đã giao..." />
       </label>
-      <label className="page-limit">
-        Trạng thái{" "}
-        <select name="state" defaultValue={filters.state}>
-          <option value="">Tất cả</option>
-          {Object.entries(data.states).map(([key, label]) => (
-            <option key={key} value={key}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="page-limit">
-        Giới hạn{" "}
-        <select name="limit" defaultValue={filters.limit || "40"}>
-          {PAGE_SIZES.map((size) => (
-            <option key={size}>{size}</option>
-          ))}
-        </select>
-      </label>
-      <button>Lọc</button>
-      <a className="outline-button" href={"/api/orders/export" + path}>
-        Tải xuống
-      </a>
-      <button type="button" className="outline-button" onClick={reload}>
-        Làm mới
+      <button type="button" className="outline-button" aria-expanded={open} onClick={() => setOpen(!open)}>
+        Bộ lọc
       </button>
+      <div className="filters" hidden={!open}>
+        <label className="page-limit">
+          Trạng thái{" "}
+          <select name="state" defaultValue={filters.state}>
+            <option value="">Tất cả</option>
+            {Object.entries(data.states).map(([key, label]) => (
+              <option key={key} value={key}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="page-limit">
+          Giới hạn{" "}
+          <select name="limit" defaultValue={String(size)}>
+            {PAGE_SIZES.map((size) => (
+              <option key={size}>{size}</option>
+            ))}
+          </select>
+        </label>
+        <a className="outline-button" href={"/api/orders/export" + path}>
+          Tải xuống
+        </a>
+        <button type="button" className="outline-button" onClick={reload}>
+          Làm mới
+        </button>
+      </div>
+      <button>Lọc</button>
       {filtered && (
-        <Link className="quiet-link" to="/orders">
+        <Link className="quiet-link" to={"/orders" + query({ view })}>
           Bỏ lọc
         </Link>
       )}
     </form>
   );
-  const rows = data.rows.map((order) => [
-    <>
-      <Link className="record-link" to={`/orders/${order.code}`}>
-        <code>{order.code}</code>
-      </Link>
-      <small>{dateLabel(order.created)}</small>
-    </>,
-    <>
-      {order.title}
-      <Inputs lines={order.inputs} />
-    </>,
-    order.quantity,
-    <span className="number">{vnd(order.amount)}</span>,
-    <Customer customer={order.customer} />,
-    <Status text={order.state_label} tone={order.tone} />,
-    <>
-      <strong className="number">{optionalVnd(order.paid)}</strong>
-      <small>
-        {order.method} · {dateLabel(order.paid_at)}
-      </small>
-    </>,
+  const actions = (order: Order) => (
     <div className="order-delivery">
-      <small>{order.state === "fulfilled" ? "Đã giao" : order.cancel_requested ? "Đang hủy" : "Chưa giao"}</small>
+      {order.state === "manual" && (
+        <Link className="outline-button" to={`/orders/${order.code}#complete`}>
+          Giao hàng
+        </Link>
+      )}
       <Link className="outline-button" to={`/orders/${order.code}`}>
         Xem chi tiết
       </Link>
@@ -147,11 +160,58 @@ export function Orders() {
           Hủy
         </Link>
       )}
-    </div>,
+    </div>
+  );
+  const delivered = (order: Order) =>
+    order.delivery ? <code className="delivery-preview">{order.delivery.slice(0, 160)}</code> : <small>{order.cancel_requested ? "Đang hủy" : "Chưa giao"}</small>;
+  const rows = data.rows.map((order, index) => [
+    (page - 1) * size + index + 1,
+    order.entry ? (
+      <code className="record-code" title={order.code}>
+        {order.code.slice(0, 16)}
+      </code>
+    ) : (
+      <Link className="record-link" to={`/orders/${order.code}`}>
+        <code>{order.code}</code>
+      </Link>
+    ),
+    <>
+      {order.title}
+      <Inputs lines={order.inputs} />
+      {order.seller && <small>Hàng chợ · Seller: {sellerLabel(order.seller)}</small>}
+    </>,
+    order.quantity,
+    <>
+      <span className="number">{optionalVnd(order.amount)}</span>
+      {!order.entry && order.method.includes("USDT") && <small>{order.paid_label}</small>}
+    </>,
+    <Customer customer={order.customer} />,
+    <Status text={order.state_label} tone={order.tone} />,
+    <>
+      <strong className="number">{order.paid_label || optionalVnd(order.paid)}</strong>
+      <small>
+        {order.method} · {dateLabel(order.paid_at ?? order.created)}
+      </small>
+    </>,
+    ...(view === "preorder" ? [dateLabel(order.delivered_at), delivered(order), actions(order)] : []),
+    ...(view === "waiting" ? [actions(order)] : []),
+    ...(view === "" ? [
+      order.entry ? (
+        <Link className="outline-button" to={`/visitors/${order.customer.buyer}`}>
+          Ví khách
+        </Link>
+      ) : (
+        <>
+          {delivered(order)}
+          {actions(order)}
+        </>
+      ),
+    ] : []),
   ]);
+  const columns = ["#", "Mã đơn", "Sản phẩm", "SL", "Số tiền", "Khách hàng", "Trạng thái", "Thanh toán"];
   return (
     <>
-      <PageHeading title="Đơn hàng của bạn">Danh sách đơn hàng được tạo từ bot Telegram của bạn.</PageHeading>
+      <Heading />
       <OrderTabs active={filters.view} counts={data.counts} />
       {data.customer && (
         <section className="panel customer-scope">
@@ -168,7 +228,7 @@ export function Orders() {
         </section>
       )}
       <Panel
-        title="Danh sách đơn hàng"
+        title={{ "": "Danh sách đơn hàng", preorder: "Đơn đặt trước", waiting: "Đơn hàng chờ" }[view]}
         controls={controls}
         summary={
           <Metrics label="Tổng quan theo bộ lọc">
@@ -178,15 +238,128 @@ export function Orders() {
           </Metrics>
         }
       >
+        {view === "preorder" && (
+          <p className="context">Đơn của sản phẩm "Tài khoản không có sẵn": khách đã trả tiền, shop giao tay sau. Bấm Giao hàng để gửi tài khoản cho khách.</p>
+        )}
+        {view === "waiting" && <p className="context">Đơn slot (khách để lại email) và các đơn đang cần shop xử lý.</p>}
         <Table
-          columns={["Mã đơn", "Sản phẩm", "SL", "Số tiền", "Khách hàng", "Trạng thái", "Thanh toán", "Hành động"]}
+          columns={[
+            ...columns,
+            ...(view === "preorder" ? ["Giao lúc", "Tài khoản đã giao", "Hành động"] : view === "waiting" ? ["Hành động"] : ["Tài khoản đã giao"]),
+          ]}
           rows={rows}
-          empty={filtered ? "Không có đơn hàng phù hợp." : "Chưa có đơn hàng."}
+          empty={filtered ? "Không có đơn hàng phù hợp." : "Chưa có đơn hàng nào."}
           kind="orders"
         />
         <Pager page={page} more={data.more} to={(target) => "/orders" + query({ ...filters, page: target })} />
       </Panel>
     </>
+  );
+}
+
+type Trade = {
+  code: string;
+  name: string;
+  quantity: number;
+  cost: number;
+  email: string;
+  created: number;
+  role: "Nhập" | "Bán";
+  state: string;
+  state_label: string;
+  sale: number | null;
+  profit: number | null;
+  held: number;
+  hold_state: string;
+  seller_bot: string;
+  buyer_bot: string;
+  trusted: boolean;
+  balance_after: number;
+  held_after: number;
+};
+
+const dayKey = (stamp: number, month = false) => new Date(stamp * 1000).toLocaleDateString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh", ...(month ? { month: "numeric", year: "numeric" } : {}) });
+
+/** The market tabs of the orders page: trades through the market, and money held from this shop's market sales. */
+function MarketOrders({ view }: { view: string }) {
+  const counts = useApi<Counts>("/orders/counts");
+  const { notice, run } = useNotice();
+  return (
+    <>
+      <Heading />
+      <OrderTabs active={view} counts={counts.data ?? undefined} />
+      <Notice notice={notice} />
+      {view === "market" ? <MarketTrades /> : <Holds run={run} sold />}
+    </>
+  );
+}
+
+function MarketTrades() {
+  const { data, error, status, reload } = useApi<{ rows: Trade[] }>("/market/trades");
+  if (!data) return <Pending error={error} status={status} />;
+  const now = Math.floor(Date.now() / 1000);
+  const done = data.rows.filter((row) => row.state === "done");
+  const today = done.filter((row) => dayKey(row.created) === dayKey(now));
+  const month = done.filter((row) => dayKey(row.created, true) === dayKey(now, true));
+  const profit = (rows: Trade[]) => vnd(rows.reduce((sum, row) => sum + (row.profit ?? 0), 0));
+  const controls = (
+    <button type="button" className="outline-button" onClick={reload}>
+      Làm mới
+    </button>
+  );
+  return (
+    <Panel
+      title="Đơn hàng chợ"
+      controls={controls}
+      summary={
+        <Metrics label="Lợi nhuận chợ">
+          <Metric label="Lợi nhuận hôm nay" value={<>{profit(today)}<small className="metric-note">Số đơn hoàn tất hôm nay: {today.length}</small></>} icon="chart" tone="tone-green" />
+          <Metric label="Lợi nhuận tháng này" value={<>{profit(month)}<small className="metric-note">Số đơn hoàn tất tháng này: {month.length}</small></>} icon="chart" tone="tone-blue" />
+        </Metrics>
+      }
+    >
+      <p className="context">Đơn bạn nhập từ seller khác (bán lại trong bot của bạn) và đơn seller khác bán gói của bạn. Lợi nhuận chỉ tính trên đơn bạn bán lại.</p>
+      <Table
+        columns={["#", "Mã đơn", "Người bán", "Người mua", "Sản phẩm", "SL", "Giá mua", "Giá bán", "Lợi nhuận", "Trạng thái giao dịch", "Thời điểm", "Số dư sau GD", ""]}
+        empty="Chưa có đơn hàng chợ nào."
+        kind="market-trades"
+        rows={data.rows.map((row, index) => {
+          const buying = row.role === "Nhập";
+          return [
+            index + 1,
+            <code>{row.code}</code>,
+            sellerLabel(row.seller_bot),
+            sellerLabel(row.buyer_bot),
+            <>
+              {row.name}
+              <small>×{row.quantity}</small>
+              {row.email && <small>Email slot: {row.email}</small>}
+              {row.trusted && <small className="gain">✓ Được tin tưởng</small>}
+            </>,
+            row.quantity,
+            buying ? <span className="number">{vnd(row.cost)}</span> : "-",
+            <>
+              <span className="number">{buying ? optionalVnd(row.sale) : vnd(row.cost)}</span>
+              {row.hold_state === "held" && <small>Đang hold: {vnd(row.held)}</small>}
+            </>,
+            row.profit === null ? "-" : <span className={"number " + (row.profit > 0 ? "gain" : row.profit < 0 ? "loss" : "")}>{vnd(row.profit)}</span>,
+            <Status text={row.state_label} tone={row.state === "done" ? "success" : row.state === "failed" ? "" : "attention"} />,
+            dateLabel(row.created),
+            <>
+              <span className="number">{vnd(row.balance_after ?? 0)}</span>
+              {!!row.held_after && <small>Hold sau GD: {vnd(row.held_after)}</small>}
+            </>,
+            buying ? (
+              <Link className="outline-button" to={`/orders/${row.code}`}>
+                Xem chi tiết
+              </Link>
+            ) : (
+              ""
+            ),
+          ];
+        })}
+      />
+    </Panel>
   );
 }
 
@@ -220,8 +393,8 @@ export function OrderDetail() {
             ],
             ["Số lượng", data.quantity],
             ["Trạng thái", <Status text={data.state_label} tone={data.tone} />],
-            ["Tổng đơn", vnd(data.amount)],
-            ["Đã thu", optionalVnd(data.paid)],
+            ["Tổng đơn", optionalVnd(data.amount)],
+            ["Đã thu", data.paid_label || optionalVnd(data.paid)],
             ["Phương thức", data.method],
             ["Thời gian tạo", dateLabel(data.created)],
             ["Thời gian nhận tiền", dateLabel(data.paid_at)],
@@ -230,9 +403,16 @@ export function OrderDetail() {
           ]}
         />
       </section>
-      {data.state === "manual" && (
+      {(data.state === "manual" || data.state === "review") && (
         <section className="panel" id="complete">
-          <h2>Shop xử lý đơn slot</h2>
+          <h2>{data.state === "manual" ? "Shop xử lý đơn slot" : "Giao tay cho khách"}</h2>
+          {data.state === "review" && (
+            <p className="context">
+              {data.provider_code
+                ? "Nguồn hàng đã nhận đơn nhưng chưa trả tài khoản qua API (hàng chưa có sẵn). Khi nguồn giao, tài khoản được gửi về Telegram của chủ khóa nguồn: dán vào đây để bot gửi cho khách."
+                : "Bot chưa giao được đơn này. Dán tài khoản để bot gửi cho khách, hoặc hủy đơn để hoàn tiền vào ví bot của khách."}
+            </p>
+          )}
           <form
             className="config-form"
             onSubmit={(event) => {
@@ -247,11 +427,15 @@ export function OrderDetail() {
                 maxLength={3000}
                 rows={3}
                 required
-                placeholder="Ví dụ: Đã thêm email của bạn vào gói gia đình, kiểm tra hộp thư để chấp nhận lời mời."
+                placeholder={
+                  data.state === "manual"
+                    ? "Ví dụ: Đã thêm email của bạn vào gói gia đình, kiểm tra hộp thư để chấp nhận lời mời."
+                    : "Tài khoản / mã: …\nMật khẩu: …"
+                }
               />
             </label>
             <div>
-              <button>Đã xong</button>
+              <button>{data.state === "manual" ? "Đã xong" : "Giao cho khách"}</button>
             </div>
           </form>
         </section>
@@ -263,7 +447,7 @@ export function OrderDetail() {
             <p>Đã gửi yêu cầu hủy. Bot đang chạy sẽ hủy đơn trong vài giây.</p>
           ) : (
             <>
-              <p>{data.paid ? `Bot sẽ hoàn ${vnd(data.paid)} vào ví Telegram của khách và báo cho khách.` : "Đơn chưa nhận tiền sẽ chuyển sang Đã hết hạn."}</p>
+              <p>{data.paid ? `Bot sẽ hoàn ${data.paid_label} vào ví Telegram của khách và báo cho khách.` : "Đơn chưa nhận tiền sẽ chuyển sang Đã hết hạn."}</p>
               <button onClick={() => run(() => post(`/orders/${code}/cancel`), "Đã gửi yêu cầu hủy.", reload)}>Hủy đơn này</button>
             </>
           )}
@@ -289,6 +473,8 @@ type WarrantyRow = {
   created: number;
   order: string;
   title: string;
+  inputs: string[];
+  seller: string;
   delivery: string;
   customer: CustomerData;
   note: string;
@@ -300,13 +486,14 @@ type WarrantyRow = {
   outcome: string;
   refundable: boolean;
   paid: number;
+  paid_label: string;
   own_stock: boolean;
 };
 
 const WARRANTY_REPLIES: Record<string, (row: WarrantyRow) => string> = {
   fixed: () => "",
   replaced: () => "Shop đã cấp bù tài khoản mới cho bạn:",
-  refunded: (row) => `Shop đã hoàn ${vnd(row.paid)} vào ví của bạn trong bot.`,
+  refunded: (row) => `Shop đã hoàn ${row.paid_label} vào ví của bạn trong bot.`,
 };
 
 /** Close a request: fixed, a new account (pasted, or the next one in the shop's own stock), or a refund to the bot wallet. */
@@ -319,7 +506,7 @@ function WarrantyReply({ row, send }: { row: WarrantyRow; send: (event: FormEven
         <select name="outcome" value={outcome} onChange={(event) => setOutcome(event.target.value)}>
           <option value="fixed">Đã sửa / hướng dẫn lại</option>
           <option value="replaced">Cấp bù tài khoản</option>
-          {row.refundable && <option value="refunded">Hoàn {vnd(row.paid)} vào ví khách</option>}
+          {row.refundable && <option value="refunded">Hoàn {row.paid_label} vào ví khách</option>}
         </select>
       </label>
       {outcome === "replaced" && (
@@ -359,10 +546,11 @@ export function Warranty() {
   const { data, error, status, reload } = useApi<{ rows: WarrantyRow[]; open: number; resolved: number; counts: Counts }>(`/warranty?state=${state}`);
   const { notice, run } = useNotice();
   if (!data) return <Pending error={error} status={status} />;
-  const reply = (row: WarrantyRow) => (event: FormEvent<HTMLFormElement>) => {
+  const reply = (row: WarrantyRow) => async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const values = formValues(event.currentTarget);
-    if (values.outcome === "refunded" && !confirm(`Hoàn ${vnd(row.paid)} vào ví bot của khách và đóng đơn ${row.order}?`)) return;
+    if (values.outcome === "refunded" && (await ask(`Hoàn ${row.paid_label} vào ví bot của khách và đóng đơn ${row.order}?`, { confirm: "Hoàn tiền" })) === null)
+      return;
     run(() => post(`/warranty/${row.code}/reply`, values), "Đã xử lý. Bot sẽ gửi trả lời cho khách trong vài giây.", reload);
   };
   const filters = (
@@ -381,46 +569,57 @@ export function Warranty() {
       <OrderTabs active="warranty" counts={data.counts} />
       <Notice notice={notice} />
       <Panel title="Đơn bảo hành" controls={filters}>
-        <p className="context">
-          Khách bấm Bảo hành trong bot, chọn đơn đã giao rồi mô tả lỗi (có thể kèm ảnh). Mỗi đơn chỉ có một yêu cầu mở cùng lúc. Cấp bù gửi tài khoản
-          mới cho khách; hoàn tiền trả số tiền khách đã trả vào ví bot, một lần cho mỗi đơn.
-        </p>
+        <p className="context">Hiển thị tối đa 100 yêu cầu; đơn chờ lâu nhất được ưu tiên xử lý trước.</p>
         <Table
-          columns={["Mã yêu cầu", "Đơn nguồn", "Tài khoản / slot", "Người mua", "Ghi chú người mua", "Hành động"]}
+          columns={["Mã yêu cầu", "Đơn nguồn", "Sản phẩm", "Tài khoản / slot", "Người mua", "Trạng thái", "Thời gian", "Hành động"]}
           empty="Chưa có yêu cầu bảo hành."
           kind="warranty"
           rows={data.rows.map((row) => [
+            <code className="record-code">{row.code}</code>,
+            <Link className="record-link" to={`/orders/${row.order}`}>
+              <code>{row.order}</code>
+            </Link>,
             <>
-              <code className="record-code">{row.code}</code>
-              <small>{dateLabel(row.created)}</small>
+              {row.title}
+              {row.seller && <small>Seller gốc: {sellerLabel(row.seller)}</small>}
             </>,
             <>
-              <Link className="record-link" to={`/orders/${row.order}`}>
-                <code>{row.order}</code>
-              </Link>
-              <small>{row.title}</small>
-            </>,
-            row.delivery ? <pre>{row.delivery}</pre> : "—",
-            <Customer customer={row.customer} />,
-            <>
-              <p>{row.note}</p>
+              <Inputs lines={row.inputs} />
+              {row.delivery ? (
+                <>
+                  <button type="button" className="outline-button" title="Sao chép tất cả" onClick={() => navigator.clipboard?.writeText(row.delivery)}>
+                    Sao chép
+                  </button>
+                  <pre>{row.delivery}</pre>
+                </>
+              ) : (
+                "—"
+              )}
+              {row.state !== "open" && row.reply && (
+                <>
+                  <small>Nội dung sửa</small>
+                  <p>{row.reply}</p>
+                </>
+              )}
+              <small>Ghi chú người mua</small>
+              <p style={{ whiteSpace: "pre-line" }}>{row.note}</p>
               {row.photo && (
                 <a href={`/api/warranty/${row.code}/photo`} target="_blank" rel="noopener">
                   Xem ảnh lỗi (1)
                 </a>
               )}
             </>,
-            row.state === "open" ? (
-              <WarrantyReply row={row} send={reply(row)} />
-            ) : (
-              <>
-                <Status text={row.outcome} tone="success" />
-                <p>{row.reply}</p>
+            <Customer customer={row.customer} />,
+            row.state === "open" ? <Status text="Chờ xử lý" tone="attention" /> : <Status text={row.outcome} tone="success" />,
+            <>
+              {dateLabel(row.created)}
+              {row.state !== "open" && (
                 <small>
-                  {row.notified ? "Đã gửi cho khách" : "Đang chờ bot gửi"} · {dateLabel(row.resolved)}
+                  Xử lý lúc {dateLabel(row.resolved)} · {row.notified ? "Đã gửi cho khách" : "Đang chờ bot gửi"}
                 </small>
-              </>
-            ),
+              )}
+            </>,
+            row.state === "open" ? <WarrantyReply row={row} send={reply(row)} /> : "—",
           ])}
         />
       </Panel>

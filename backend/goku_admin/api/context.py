@@ -7,7 +7,7 @@ import re
 
 from fastapi import Depends, Request
 
-from app.services.market import Market
+from app.services.market import SOURCE, Market
 from app.services.shop import ShopStore
 
 from ..auth import AdminAuth, session_from_cookie
@@ -58,6 +58,10 @@ class Workspace:
         """The last source catalog event this shop has seen: the catalog is shared, so each shop keeps its own mark."""
         return int(store.settings().get("events_seen") or 0)
 
+    def changes_seen(self, store):
+        """The last market change (another seller's edit or removal) this shop has seen."""
+        return int(store.settings().get("changes_seen") or 0)
+
     def bot_configuration(self):
         return BotConfiguration(self.database, managed=self.tenant is not None)
 
@@ -97,10 +101,13 @@ class Workspace:
             waiting = store.db.execute(f"SELECT count(*) FROM bank_orders WHERE state IN ({marks(ATTENTION_STATES)})",
                                        ATTENTION_STATES).fetchone()[0]
             warranty = store.db.execute("SELECT count(*) FROM warranty_requests WHERE state='open'").fetchone()[0]
-            seen = self.events_seen(store)
+            seen, changes_seen = self.events_seen(store), self.changes_seen(store)
         with self.market() as market:
             unseen = market.source.db.execute("SELECT count(*) FROM catalog_events WHERE id>?", (seen,)).fetchone()[0]
-        return {"orders": waiting + warranty, "notifications": unseen}
+            unseen += sum(change["id"] > changes_seen and change["database"] != SOURCE
+                          for change in market.changes(self.account.username, days=30, limit=200))
+            hand_overs = len(market.waiting(self.account.username))
+        return {"orders": waiting + warranty, "notifications": unseen, "market": hand_overs}
 
 
 def site(request: Request) -> Site:

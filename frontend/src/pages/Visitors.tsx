@@ -1,23 +1,82 @@
 import { type FormEvent, type ReactNode, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
-import { post, query, useApi } from "../api";
-import { Details, Icon, Metric, Metrics, Notice, PageHeading, Pager, Panel, Pending, Status, Table, Tabs, useNotice } from "../components/ui";
-import { adjustmentReference, dateLabel, formValues, group, usdt, vnd } from "../format";
+import { get, post, query, useApi } from "../api";
+import { ask, Details, Icon, Metric, Metrics, Notice, PageHeading, Pager, Panel, Pending, Status, Table, Tabs, useNotice } from "../components/ui";
+import { adjustmentReference, cents, dateLabel, formValues, group, vnd } from "../format";
 
-type Visitor = { buyer: number; name: string; username: string; balance: number; spent: number; blocked: boolean; ctv?: boolean };
+type Visitor = {
+  buyer: number;
+  name: string;
+  username: string;
+  balance: number;
+  usdt: number;
+  spent: number;
+  blocked: boolean;
+  ctv?: boolean;
+  seen?: number | null;
+  currency?: string;
+  orders?: number;
+  has_key?: boolean;
+};
 type Preview = { amount: number; description: string; values: Record<string, string> };
+type Run = ReturnType<typeof useNotice>["run"];
+
+/** The customer's partner API key: Xem makes it on first use, Đổi makes a new one and the old one stops working. */
+async function showKey(run: Run, buyer: number, renew: boolean, done: () => void) {
+  if (renew && (await ask("Đổi API key? Key cũ ngừng hoạt động ngay, khách phải dùng key mới.", { title: "Đổi API key", confirm: "Đổi key" })) === null) return;
+  await run(async () => {
+    const { key, endpoint } = await post<{ key: string; endpoint: string }>(`/visitors/${buyer}/api-key`, { renew });
+    await ask(
+      <>
+        <p>Gửi key này cho khách. Khách mua bằng số dư ví của mình, bot giao hàng như đơn mua trong Telegram.</p>
+        <div className="dialog-box">
+          <code className="api-key">{key}</code>
+          <button type="button" className="outline-button" onClick={() => navigator.clipboard?.writeText(key)}>
+            Sao chép key
+          </button>
+        </div>
+        <small>
+          Gửi kèm header <code>X-API-Key</code> tới <code>{endpoint}</code>: <code>GET /me</code> (số dư), <code>GET /products</code>,{" "}
+          <code>POST /orders</code> {"{product, quantity}"}, <code>GET /orders/&lt;mã đơn&gt;</code> (trạng thái, hàng đã giao).
+        </small>
+      </>,
+      { title: "API key của khách", confirm: "Xong" },
+    );
+  }, renew ? "Đã đổi API key." : undefined, done);
+}
 
 const VIEWS: [string, string][] = [
   ["", "Tất cả"],
-  ["top", "Top người mua"],
+  ["ctv", "Cộng tác viên"],
   ["blocked", "Danh sách chặn"],
+  ["top", "Top người mua"],
+  ["referrers", "Top người giới thiệu"],
 ];
+/** Card title, intro, list title and the search that adds a user, per list tab. */
+const LISTS: Record<string, { title: string; intro: string; list: string; add?: string }> = {
+  "": { title: "Người truy cập Bot", intro: "Quản lý người từng nhắn bot và số dư ví.", list: "Danh sách người truy cập Bot" },
+  ctv: {
+    title: "Cộng tác viên",
+    intro: "Quản lý người dùng được hưởng chính sách cộng tác viên (trả giá CTV của các gói có giá CTV).",
+    list: "Danh sách cộng tác viên",
+    add: "Tìm user để thêm cộng tác viên",
+  },
+  blocked: {
+    title: "Danh sách chặn",
+    intro: "Quản lý người dùng bị chặn tương tác và mua hàng trên bot.",
+    list: "Người dùng bị chặn",
+    add: "Tìm user để thêm vào danh sách chặn",
+  },
+};
+const TOP_LIMITS = [20, 50, 100, 200];
+const handle = (row: { name: string; username: string; buyer: number }) => (row.username ? "@" + row.username : row.name || String(row.buyer));
 
-/** Credit or debit a wallet; USDT and CNY amounts are converted first and need a confirmation. */
-function WalletForm(props: { buyer?: number; picker?: ReactNode; rate: number | null; onDone: () => void; run: ReturnType<typeof useNotice>["run"] }) {
+/** Credit or debit the VND wallet, or the Global bot's USDT wallet; a CNY amount becomes USDT and needs a confirmation. */
+function WalletForm(props: { buyer?: number; picker?: ReactNode; onDone: () => void; run: Run; extra?: ReactNode }) {
   const [reference, setReference] = useState(adjustmentReference);
   const [preview, setPreview] = useState<Preview | null>(null);
+  const [currency, setCurrency] = useState("vnd");
   const done = () => {
     setReference(adjustmentReference());
     setPreview(null);
@@ -35,17 +94,18 @@ function WalletForm(props: { buyer?: number; picker?: ReactNode; rate: number | 
       if (result.preview) setPreview({ ...result.preview, values: { ...values, buyer } });
       else {
         form.reset();
+        setCurrency("vnd");
         done();
       }
-    }, values.currency === "vnd" ? "Đã cập nhật số dư ví." : undefined);
+    }, values.currency === "cny" ? undefined : "Đã cập nhật số dư ví.");
   }
 
   if (preview) {
     const { values } = preview;
-    const label = values.action === "credit" ? "Nạp ví" : "Trừ ví";
+    const label = values.action === "credit" ? "Nạp ví USDT" : "Trừ ví USDT";
     const confirm = () =>
       props.run(
-        () => post(`/visitors/${values.buyer}/wallet`, { action: values.action, amount: String(preview.amount), currency: "vnd", reference }),
+        () => post(`/visitors/${values.buyer}/wallet`, { action: values.action, amount: (preview.amount / 100).toFixed(2), currency: "usdt", reference }),
         "Đã cập nhật số dư ví.",
         done,
       );
@@ -55,7 +115,7 @@ function WalletForm(props: { buyer?: number; picker?: ReactNode; rate: number | 
           items={[
             ["Người mua", values.buyer],
             ["Số tiền nhập", preview.description],
-            [label, vnd(preview.amount)],
+            [label, cents(preview.amount)],
           ]}
         />
         <div className="adjustment-buttons">
@@ -70,8 +130,8 @@ function WalletForm(props: { buyer?: number; picker?: ReactNode; rate: number | 
   return (
     <form className={props.picker ? "visitor-adjustment-form" : "edit adjustment-form"} onSubmit={submit}>
       <label>
-        Loại tiền{" "}
-        <select name="currency" defaultValue="vnd">
+        Loại ví{" "}
+        <select name="currency" value={currency} onChange={(event) => setCurrency(event.target.value)}>
           <option value="vnd">VND</option>
           <option value="usdt">USDT</option>
           <option value="cny">CNY → USDT</option>
@@ -79,27 +139,25 @@ function WalletForm(props: { buyer?: number; picker?: ReactNode; rate: number | 
       </label>
       <label>
         Thao tác{" "}
-        <select name="action" required defaultValue="">
-          <option value="">Chọn thao tác</option>
+        <select name="action" required defaultValue="credit">
           <option value="credit">Nạp vào ví</option>
-          <option value="debit">Trừ khỏi ví</option>
+          <option value="debit">Trừ tiền trong ví</option>
         </select>
       </label>
       {props.picker}
       <label>
-        Số tiền <input name="amount" inputMode="decimal" placeholder="Ví dụ: 100000 hoặc 12,5" maxLength={21} required />
+        Số tiền ({currency.toUpperCase()}){" "}
+        <input name="amount" inputMode="decimal" placeholder={currency === "vnd" ? "Ví dụ: 100000" : "Ví dụ: 12,5"} maxLength={21} required />
       </label>
-      <div className="conversion-rates">
-        <p>Ví bot lưu số dư bằng VND, số USDT/CNY được quy đổi theo tỷ giá dưới đây.{props.rate ? " Mặc định lấy từ cấu hình Binance." : ""}</p>
-        <label className="rate-cny">
-          CNY cho 1 USDT <input name="cny_rate" inputMode="decimal" maxLength={21} />
-        </label>
+      {currency === "cny" && (
         <label>
-          VND cho 1 USDT <input name="vnd_rate" inputMode="decimal" maxLength={21} defaultValue={props.rate ?? ""} />
+          CNY cho 1 USDT <input name="cny_rate" inputMode="decimal" maxLength={21} required />
+          <small>Số CNY được đổi sang USDT rồi cộng vào ví USDT (bot Global).</small>
         </label>
-      </div>
+      )}
       <div className="adjustment-buttons">
         <button>Lưu điều chỉnh</button>
+        {props.extra}
       </div>
     </form>
   );
@@ -107,9 +165,62 @@ function WalletForm(props: { buyer?: number; picker?: ReactNode; rate: number | 
 
 export function Visitors() {
   const [params] = useSearchParams();
-  const navigate = useNavigate();
   const view = VIEWS.some(([key]) => key === params.get("view")) ? params.get("view")! : "";
+  return (
+    <>
+      <PageHeading title="Người truy cập bot" />
+      <Tabs label="Nhóm khách" items={VIEWS.map(([key, label]) => ({ to: "/visitors" + query({ view: key }), label, current: key === view }))} />
+      {view === "top" ? <TopBuyers /> : view === "referrers" ? <TopReferrers /> : <VisitorList view={view} key={view} />}
+    </>
+  );
+}
+
+/** A column header that sorts the list by that column; a second click flips the order. */
+function SortHeader({ label, column, sort, order, to }: { label: string; column: string; sort: string; order: string; to: (sort: string, order: string) => string }) {
+  const active = sort === column;
+  return (
+    <Link className="sort-header" to={to(column, active && order === "desc" ? "asc" : "desc")}>
+      {label} {active ? (order === "asc" ? "↑" : "↓") : "↕"}
+    </Link>
+  );
+}
+
+/** Find a customer by name, @username or chat ID, then add them to the CTV or block list. */
+function AddUser({ label, action, run, done }: { label: string; action: (buyer: number) => Promise<unknown>; run: Run; done: () => void }) {
+  const [found, setFound] = useState<Visitor[] | null>(null);
+  const find = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const term = formValues(event.currentTarget).term?.trim();
+    if (term) await run(async () => setFound((await get<{ rows: Visitor[] }>("/visitors" + query({ q: term }))).rows.slice(0, 8)));
+  };
+  return (
+    <div className="dialog-box">
+      <form className="filters" onSubmit={find}>
+        <label className="search">
+          <Icon name="search" />
+          <input name="term" aria-label={label} placeholder="Nhập tên, username hoặc chat ID" />
+        </label>
+        <button>{label}</button>
+      </form>
+      {found && !found.length && <small>Không tìm thấy người dùng.</small>}
+      {found?.map((row) => (
+        <p key={row.buyer} className="visitor-row-actions">
+          <strong>{handle(row)}</strong> <code>{row.buyer}</code>{" "}
+          <button className="outline-button" onClick={() => run(() => action(row.buyer), "Đã thêm.", () => (setFound(null), done()))}>
+            Thêm
+          </button>
+        </p>
+      ))}
+    </div>
+  );
+}
+
+function VisitorList({ view }: { view: string }) {
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
   const q = params.get("q") ?? "";
+  const sort = params.get("sort") ?? "";
+  const order = params.get("order") === "asc" ? "asc" : "desc";
   const page = Math.max(1, Number(params.get("page")) || 1);
   const [buyer, setBuyer] = useState(params.get("buyer") ?? "");
   const { data, error, status, reload } = useApi<{
@@ -117,11 +228,12 @@ export function Visitors() {
     more: boolean;
     count: number;
     balance: number;
-    rate: number | null;
-    selected: { buyer: number; name: string; username: string; balance: number } | null;
-  }>("/visitors" + query({ q, view, page, buyer: params.get("buyer") }));
+    usdt: number;
+    selected: { buyer: number; name: string; username: string; balance: number; usdt: number } | null;
+  }>("/visitors" + query({ q, view, page, sort, order: sort ? order : "", buyer: params.get("buyer") }));
   const { notice, setNotice, run } = useNotice();
   if (!data) return <Pending error={error} status={status} />;
+  const info = LISTS[view];
 
   const importFile = async (file: File | undefined) => {
     if (!file) return;
@@ -146,7 +258,7 @@ export function Visitors() {
         <option value="">Chọn người mua</option>
         {options.map((row) => (
           <option key={row.buyer} value={row.buyer}>
-            {row.username ? "@" + row.username : row.name} · {row.buyer} · {vnd(row.balance)}
+            {handle(row)} · {row.buyer} · {vnd(row.balance)} · {cents(row.usdt)}
           </option>
         ))}
       </select>
@@ -156,86 +268,220 @@ export function Visitors() {
     setBuyer(String(id));
     document.getElementById("adjust-wallet")?.scrollIntoView();
   };
+  const to = (next: Record<string, string | number | null>) => "/visitors" + query({ q, view, sort, order: sort ? order : "", ...next });
   const search = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    navigate("/visitors" + query({ q: formValues(event.currentTarget).q, view }));
+    navigate(to({ q: formValues(event.currentTarget).q, page: null }));
   };
   const controls = (
     <form className="filters" onSubmit={search} key={q}>
       <label className="search">
         <Icon name="search" />
-        <input name="q" aria-label="Tìm người dùng" defaultValue={q} placeholder="Tìm tên, @username, Telegram ID, email, tài khoản hoặc mã đơn" />
+        <input name="q" type="search" aria-label="Tìm người dùng" defaultValue={q} placeholder="Tìm theo tên hoặc chat ID, email, tài khoản, mã đơn" />
       </label>
       <button>Tìm</button>
-      <a className="outline-button" href={"/api/visitors/export" + query({ q, view })}>
-        Xuất JSON
-      </a>
-      <label className="outline-button">
-        Nhập JSON
-        <input type="file" accept="application/json,.json" hidden onChange={(event) => importFile(event.target.files?.[0])} />
-      </label>
+      {view === "" && (
+        <>
+          <a className="outline-button" href={"/api/visitors/export" + query({ q, view })}>
+            Xuất JSON
+          </a>
+          <label className="outline-button">
+            Nhập JSON
+            <input type="file" accept="application/json,.json" hidden onChange={(event) => importFile(event.target.files?.[0])} />
+          </label>
+        </>
+      )}
       {q && (
-        <Link className="quiet-link" to="/visitors">
+        <Link className="quiet-link" to={"/visitors" + query({ view })}>
           Bỏ lọc
         </Link>
       )}
     </form>
   );
-  const rateNote = data.rate ? `Tỷ giá ${vnd(data.rate)}/USDT` : "Đặt tỷ giá trong Cấu hình bot › Binance";
-  const empty = q ? "Không tìm thấy người dùng phù hợp." : view === "top" ? "Chưa có khách nào mua hàng." : view === "blocked" ? "Chưa chặn khách nào." : "Chưa có người dùng trên trang này.";
+  const header = (label: string, column: string) => (
+    <SortHeader label={label} column={column} sort={sort} order={order} to={(next, direction) => to({ sort: next, order: direction, page: null })} />
+  );
+  const empty = q ? "Không tìm thấy người dùng phù hợp." : view === "blocked" ? "Chưa chặn khách nào." : view === "ctv" ? "Chưa có cộng tác viên nào." : "Chưa có dữ liệu.";
   return (
     <>
-      <PageHeading title="Người truy cập bot" />
       <section className="panel visitor-adjustment" id="adjust-wallet">
-        <h2>Điều chỉnh ví người mua</h2>
+        <h2>{info.title}</h2>
+        <p className="context">{info.intro}</p>
         <Notice notice={notice} />
-        <WalletForm picker={picker} rate={data.rate} run={run} onDone={reload} />
+        {view === "" && (
+          <>
+            <h3>Điều chỉnh ví người mua</h3>
+            <WalletForm
+              picker={picker}
+              run={run}
+              onDone={reload}
+              extra={
+                <button type="button" className="outline-button" onClick={reload}>
+                  Làm mới danh sách
+                </button>
+              }
+            />
+          </>
+        )}
+        {info.add && (
+          <AddUser
+            label={info.add}
+            run={run}
+            done={reload}
+            action={(id) => (view === "ctv" ? post(`/visitors/${id}/ctv`, { ctv: true }) : post(`/visitors/${id}/block`, { blocked: true }))}
+          />
+        )}
       </section>
       <Panel
-        title="Danh sách người truy cập"
+        title={info.list}
         controls={controls}
         summary={
-          <>
-            <Tabs label="Nhóm khách" items={VIEWS.map(([key, label]) => ({ to: "/visitors" + query({ view: key }), label, current: key === view }))} />
+          view === "" && (
             <Metrics label="Tổng quan ví">
-              <Metric label="Tổng số dư VND" value={vnd(data.balance)} icon="deposit" tone="tone-green" />
-              <Metric label={`Quy đổi USDT · ${rateNote}`} value={usdt(data.balance, data.rate)} icon="deposit" tone="tone-blue" />
-              <Metric label="Người dùng đã tương tác" value={group(data.count)} icon="person" tone="tone-gold" />
+              <Metric label="Tổng số dư VND" value={<>{vnd(data.balance)}<small className="metric-note">{group(data.count)} người dùng</small></>} icon="deposit" tone="tone-green" />
+              <Metric label="Tổng số dư USDT" value={<>{cents(data.usdt)}<small className="metric-note">{group(data.count)} người dùng</small></>} icon="deposit" tone="tone-blue" />
             </Metrics>
-          </>
+          )
         }
       >
         <Table
-          columns={["Khách hàng", "Chat ID", "Số dư VND" + (view === "top" ? "" : " ↓"), "Số dư USDT", "Đã mua" + (view === "top" ? " ↓" : ""), "Thao tác"]}
+          columns={[
+            "#",
+            header("Khách hàng", "name"),
+            header("Chat ID", "buyer"),
+            header("Thời gian chat", "seen"),
+            "API key",
+            header("Số dư VND", "balance"),
+            header("Số dư USDT", "usdt"),
+            header("Tiền mặc định", "currency"),
+            "Hành động",
+          ]}
           empty={empty}
           kind="visitors"
-          rows={data.rows.map((row) => [
+          rows={data.rows.map((row, index) => [
+            (page - 1) * 40 + index + 1,
             <>
               <strong>{row.name || "Người dùng Telegram"}</strong>
               {row.username && <small>@{row.username}</small>}
-              {row.ctv && <Status text="CTV" tone="success" />}
-              {row.blocked && <Status text="Đã chặn" tone="attention" />}
+              {view !== "ctv" && row.ctv && <Status text="CTV" tone="success" />}
+              {view !== "blocked" && row.blocked && <Status text="Đã chặn" tone="attention" />}
             </>,
             <code>{row.buyer}</code>,
-            <strong className="number">{vnd(row.balance)}</strong>,
-            <span className="number">{usdt(row.balance, data.rate)}</span>,
-            <span className="number">{vnd(row.spent)}</span>,
+            dateLabel(row.seen ?? null),
             <div className="visitor-row-actions">
-              <button className="outline-button" onClick={() => pick(row.buyer)}>
-                Chọn
+              <button className="outline-button" title="Xem API key" onClick={() => showKey(run, row.buyer, false, reload)}>
+                Xem
               </button>
-              <Link to={`/visitors/${row.buyer}`}>Lịch sử ví</Link>
+              {row.has_key && (
+                <button className="secondary" title="Đổi API key" onClick={() => showKey(run, row.buyer, true, reload)}>
+                  Đổi
+                </button>
+              )}
+            </div>,
+            <strong className="number">{vnd(row.balance)}</strong>,
+            <span className="number">{cents(row.usdt)}</span>,
+            (row.currency ?? "vnd").toUpperCase(),
+            <div className="visitor-row-actions">
+              {view === "" && (
+                <button className="outline-button" onClick={() => pick(row.buyer)}>
+                  Chọn
+                </button>
+              )}
+              {view === "ctv" && (
+                <button className="secondary" onClick={() => run(() => post(`/visitors/${row.buyer}/ctv`, { ctv: false }), "Đã gỡ cộng tác viên.", reload)}>
+                  Gỡ cộng tác viên
+                </button>
+              )}
               {view === "blocked" && (
                 <button className="secondary" onClick={() => run(() => post(`/visitors/${row.buyer}/block`, { blocked: false }), "Đã bỏ chặn.", reload)}>
                   Bỏ chặn
                 </button>
               )}
+              <Link to={`/visitors/${row.buyer}`}>Lịch sử ví</Link>
             </div>,
           ])}
         />
-        <Pager page={page} more={data.more} to={(target) => "/visitors" + query({ q, view, page: target })} />
+        <Pager page={page} more={data.more} to={(target) => to({ page: target })} />
       </Panel>
     </>
+  );
+}
+
+function TopBuyers() {
+  const [limit, setLimit] = useState(TOP_LIMITS[0]);
+  const { data, error, status, reload } = useApi<{ rows: Visitor[]; revenue: number }>("/visitors" + query({ view: "top", limit }));
+  if (!data) return <Pending error={error} status={status} />;
+  const controls = (
+    <div className="filters">
+      <span>
+        Tổng doanh thu: <strong className="number">{vnd(data.revenue)}</strong>
+      </span>
+      <label className="page-limit">
+        Giới hạn{" "}
+        <select value={limit} onChange={(event) => setLimit(Number(event.target.value))}>
+          {TOP_LIMITS.map((size) => (
+            <option key={size}>{size}</option>
+          ))}
+        </select>
+      </label>
+      <button type="button" className="outline-button" onClick={reload}>
+        ↻ Làm mới
+      </button>
+    </div>
+  );
+  return (
+    <Panel title="Top người mua" controls={controls}>
+      <Table
+        columns={["#", "Khách hàng", "Số đơn", "Tổng đã mua", "Số dư ví"]}
+        empty="Chưa có khách nào mua hàng."
+        kind="visitors-top"
+        rows={data.rows.map((row, index) => [
+          index + 1,
+          <Link to={`/visitors/${row.buyer}`}>{handle(row)}</Link>,
+          row.orders ?? 0,
+          <strong className="number">{vnd(row.spent)}</strong>,
+          <span className="number">{vnd(row.balance)}</span>,
+        ])}
+      />
+    </Panel>
+  );
+}
+
+function TopReferrers() {
+  const [month, setMonth] = useState("");
+  const { data, error, status, reload } = useApi<{
+    month: string;
+    total: number;
+    rows: { buyer: number; name: string; username: string; invited: number; earned: number }[];
+  }>("/visitors/referrers" + query({ month }));
+  if (!data) return <Pending error={error} status={status} />;
+  const controls = (
+    <div className="filters">
+      <span>
+        Tổng lượt giới thiệu trong tháng: <strong className="number">{group(data.total)}</strong>
+      </span>
+      <label className="page-limit">
+        Tháng <input type="month" value={month || data.month} onChange={(event) => setMonth(event.target.value)} />
+      </label>
+      <button type="button" className="outline-button" onClick={reload}>
+        ↻ Làm mới
+      </button>
+    </div>
+  );
+  return (
+    <Panel title="Top người giới thiệu" controls={controls}>
+      <Table
+        columns={["#", "Người giới thiệu", "Số lượng", "Tiền thưởng"]}
+        empty="Chưa có lượt giới thiệu nào trong tháng này."
+        kind="visitors-referrers"
+        rows={data.rows.map((row, index) => [
+          index + 1,
+          <Link to={`/visitors/${row.buyer}`}>{handle(row)}</Link>,
+          group(row.invited),
+          <span className="number">{vnd(row.earned)}</span>,
+        ])}
+      />
+    </Panel>
   );
 }
 
@@ -246,18 +492,26 @@ export function VisitorDetail() {
     name: string;
     username: string;
     balance: number;
+    usdt: number;
     rate: number | null;
     blocked: boolean;
     ctv: boolean;
+    promo: boolean;
     referrer: number | null;
     referrer_name: string;
     invited: number;
-    history: { reference: string; delta: number; created: number }[];
+    history: { reference: string; delta: number; created: number; currency: string }[];
   }>(`/visitors/${buyer}`);
   const { notice, run } = useNotice();
   if (!data) return <Pending error={error} status={status} />;
   const ctv = () =>
     run(() => post(`/visitors/${buyer}/ctv`, { ctv: !data.ctv }), data.ctv ? "Đã bỏ CTV." : "Đã đánh dấu CTV: khách trả giá CTV.", reload);
+  const promo = () =>
+    run(
+      () => post(`/visitors/${buyer}/promo`, { promo: !data.promo }),
+      data.promo ? "Đã tắt: khách trả giá chưa khuyến mãi." : "Đã bật: khách hưởng giá khuyến mãi.",
+      reload,
+    );
   const block = () =>
     run(() => post(`/visitors/${buyer}/block`, { blocked: !data.blocked }), data.blocked ? "Đã bỏ chặn." : "Đã chặn khách khỏi bot.", reload);
   return (
@@ -288,13 +542,22 @@ export function VisitorDetail() {
               </>,
             ],
             [
+              "Hưởng giá khuyến mãi",
+              <>
+                {data.promo ? "Có · giảm giá và tặng thêm theo khuyến mãi của từng gói" : "Không · trả giá chưa khuyến mãi"}{" "}
+                <button className="secondary" onClick={promo}>
+                  {data.promo ? "Tắt" : "Bật"}
+                </button>
+              </>,
+            ],
+            [
               "Giới thiệu",
               <>
                 {data.referrer ? <Link to={`/visitors/${data.referrer}`}>Được mời bởi {data.referrer_name || data.referrer}</Link> : "Tự vào bot"}
                 <small>Đã mời {group(data.invited)} người</small>
               </>,
             ],
-            ["Quy đổi USDT", usdt(data.balance, data.rate)],
+            ["Ví USDT · bot Global", cents(data.usdt)],
             [
               "Truy cập bot",
               <>
@@ -314,7 +577,7 @@ export function VisitorDetail() {
       </section>
       <section className="panel">
         <h2>Cộng hoặc trừ tiền</h2>
-        <WalletForm buyer={data.buyer} rate={data.rate} run={run} onDone={reload} />
+        <WalletForm buyer={data.buyer} run={run} onDone={reload} />
       </section>
       <section>
         <h2 className="history-heading">Điều chỉnh gần đây</h2>
@@ -322,7 +585,11 @@ export function VisitorDetail() {
           columns={["Thời gian", "Mã điều chỉnh", "Thay đổi số dư"]}
           empty="Chưa có điều chỉnh thủ công."
           kind="visitors"
-          rows={data.history.map((entry) => [dateLabel(entry.created), <code>{entry.reference}</code>, (entry.delta > 0 ? "+" : "−") + vnd(Math.abs(entry.delta))])}
+          rows={data.history.map((entry) => [
+            dateLabel(entry.created),
+            <code>{entry.reference}</code>,
+            (entry.delta > 0 ? "+" : "−") + (entry.currency === "usdt" ? cents(Math.abs(entry.delta)) : vnd(Math.abs(entry.delta))),
+          ])}
         />
       </section>
     </>

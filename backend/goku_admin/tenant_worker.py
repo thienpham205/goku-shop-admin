@@ -8,19 +8,26 @@ import sqlite3
 import subprocess
 import sys
 from threading import Event
-from time import monotonic
+from time import monotonic, time
 
 from app.services.market import Market
+from app.services.payments.binance import BinanceError
 from app.services.supplier import CatalogError
 
-from .tenants import TenantBots
+from .deposit_check import check_deposit
+from .tenants import GlobalBot, TenantBots
 
 SOURCE_SYNC_SECONDS = 300
+DEPOSIT_CHECK_SECONDS = 30
+# A transfer is on the chain or in Binance within minutes; past this an unmatched request is closed, and money
+# that really came later is credited by hand with Cộng tiền.
+DEPOSIT_EXPIRE_SECONDS = 30 * 60
 
 
 def bot_environment(tenant):
     allowed = {"PATH", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "TZ"}
-    return {key: value for key, value in os.environ.items() if key.upper() in allowed} | {
+    shared = {"GOKU_SHARED_ENV": str(tenant.shop_env), "GOKU_SHOP_DB": str(tenant.shop_db)} if isinstance(tenant, GlobalBot) else {}
+    return {key: value for key, value in os.environ.items() if key.upper() in allowed} | shared | {
         "GOKU_BOT_ROOT": str(tenant.directory), "GOKU_BOT_ID": tenant.bot_id, "PYTHONUNBUFFERED": "1",
         # The market database sits beside the tenant directories, in the registry root.
         "MARKET_DB": str(tenant.directory.parent / "market.sqlite3"), "MARKET_ACCOUNT": tenant.owner,
@@ -28,9 +35,10 @@ def bot_environment(tenant):
 
 
 def sync_source(root):
-    """Refresh the admin's source catalog and its market listings for every bot; returns how long to wait extra."""
+    """Refresh the admin's source catalogs and the main source's market listings; returns how long to wait extra."""
     try:
         with closing(Market(root / "market.sqlite3")) as market:
+            market.sync_providers()  # each other source keeps its own error, shown on its tab
             market.sync_source()
     except CatalogError as error:
         print(f"Chưa đồng bộ được nguồn hàng: {error}", flush=True)
@@ -38,6 +46,33 @@ def sync_source(root):
     except sqlite3.Error as error:
         print(f"Chưa đồng bộ được nguồn hàng: {error}", flush=True)
     return 0
+
+
+def approve_deposits(root):
+    """Settle every waiting market deposit without the operator: credit one the chain or Binance shows paid in full,
+    refuse one that shows a different transfer, and close one still not found after DEPOSIT_EXPIRE_SECONDS."""
+    try:
+        with closing(Market(root / "market.sqlite3")) as market:
+            settings, keys = market.deposit_settings(), market.binance_keys()
+            for row in [row for row in market.deposits() if row["state"] == "pending"]:
+                try:
+                    result = check_deposit(row, settings, keys)
+                except (BinanceError, OSError, ValueError, KeyError, TypeError, AttributeError):
+                    continue  # the chain or Binance did not answer: next time
+                if result["result"] == "match":
+                    approve, note = True, "Tự duyệt: " + result["message"]
+                elif result["result"] == "mismatch":
+                    approve, note = False, "Tự từ chối: " + result["message"]
+                elif time() - row["created"] > DEPOSIT_EXPIRE_SECONDS:
+                    approve, note = False, "Hết hạn: " + result["message"]
+                else:
+                    continue  # not confirmed or not found yet: next time
+                try:
+                    market.settle_deposit(row["id"], approve, note)
+                except ValueError:
+                    pass  # the operator settled it meanwhile
+    except sqlite3.Error as error:
+        print(f"Chưa tự duyệt được tiền nạp ví chợ: {error}", flush=True)
 
 
 class Supervisor:
@@ -50,8 +85,10 @@ class Supervisor:
 
     def reconcile(self):
         now = monotonic()
-        for tenant in self.registry.all():
-            owner = tenant.owner
+        # A shop's Global bot runs beside its Vietnam bot, under its own key.
+        bots = [(tenant.owner, tenant) for tenant in self.registry.all()]
+        bots += [(bot.owner + "@global", bot) for bot in self.registry.global_bots()]
+        for owner, tenant in bots:
             process = self.processes.get(owner)
             if process and process.poll() is not None:
                 del self.processes[owner]
@@ -125,12 +162,15 @@ def main():
     with closing(sqlite3.connect(registry.root / "worker-lock.sqlite3", timeout=0)) as lock:
         lock.execute("BEGIN IMMEDIATE")
         supervisor = Supervisor(registry, bot_source)
-        next_sync = 0
+        next_sync = next_deposits = 0
         try:
             while not shutdown.is_set():
                 supervisor.reconcile()
                 if monotonic() >= next_sync:
                     next_sync = monotonic() + SOURCE_SYNC_SECONDS + sync_source(registry.root)
+                if monotonic() >= next_deposits:
+                    approve_deposits(registry.root)
+                    next_deposits = monotonic() + DEPOSIT_CHECK_SECONDS
                 shutdown.wait(2)
         finally:
             supervisor.close()

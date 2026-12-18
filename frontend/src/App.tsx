@@ -3,18 +3,19 @@ import { Navigate, Route, Routes } from "react-router-dom";
 
 import { get, post } from "./api";
 import { Layout } from "./components/Layout";
-import { NotFound } from "./components/ui";
+import { AskHost, NotFound } from "./components/ui";
 import { BotConfig } from "./pages/BotConfig";
 import { Login } from "./pages/Login";
 import { Market } from "./pages/Market";
 import { Broadcast, Notifications } from "./pages/Messages";
 import { OrderDetail, Orders, Warranty } from "./pages/Orders";
-import { NewProduct, ProductDetail, Products } from "./pages/Products";
+import { ProductDetail, Products } from "./pages/Products";
 import { Revenue } from "./pages/Revenue";
 import { SecurityPage } from "./pages/Security";
 import { Settings } from "./pages/Settings";
 import { Tools } from "./pages/Tools";
 import { UserDetail, Users, Wallets } from "./pages/Users";
+import { Sources } from "./pages/Sources";
 import { VisitorDetail, Visitors } from "./pages/Visitors";
 import { type Session, SessionContext } from "./session";
 
@@ -31,8 +32,18 @@ export function App() {
   useEffect(() => {
     refresh();
     const expired = () => setSession(null);
+    // Signing in elsewhere in this browser swaps the one session cookie: on coming back, show who this tab now is.
+    const recheck = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
     window.addEventListener("session-expired", expired);
-    return () => window.removeEventListener("session-expired", expired);
+    document.addEventListener("visibilitychange", recheck);
+    window.addEventListener("focus", recheck);
+    return () => {
+      window.removeEventListener("session-expired", expired);
+      document.removeEventListener("visibilitychange", recheck);
+      window.removeEventListener("focus", recheck);
+    };
   }, [refresh]);
 
   if (session === undefined) return null;
@@ -40,6 +51,7 @@ export function App() {
   return (
     <SessionContext.Provider value={{ session, refresh, signOut }}>
       <Layout>{session.is_admin ? <OperatorRoutes /> : session.has_shop ? <ShopRoutes /> : <SetupRoutes />}</Layout>
+      <AskHost />
     </SessionContext.Provider>
   );
 }
@@ -48,7 +60,7 @@ function ShopRoutes() {
   return (
     <Routes>
       <Route path="/" element={<Products />} />
-      <Route path="/products/new" element={<NewProduct />} />
+      <Route path="/products/new" element={<Navigate to="/?add=1" replace />} />
       <Route path="/products/:reference" element={<ProductDetail />} />
       <Route path="/market" element={<Market />} />
       <Route path="/orders" element={<Orders />} />
@@ -83,6 +95,7 @@ function OperatorRoutes() {
       <Route path="/" element={<Users />} />
       <Route path="/users/:username" element={<UserDetail />} />
       <Route path="/wallets" element={<Wallets />} />
+      <Route path="/sources" element={<Sources />} />
       <Route path="/security" element={<SecurityPage />} />
       <Route path="*" element={<NotFound />} />
     </Routes>

@@ -8,7 +8,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 
 from .. import ROOT
-from . import bot, broadcasts, market, notifications, orders, products, revenue, session, settings, tools, users, visitors
+from . import bot, broadcasts, market, notifications, orders, partner, products, revenue, session, settings, sources, tools, users, visitors, webhooks
 
 FRONTEND = ROOT / "frontend" / "dist"
 MAX_BODY = 6 * 1024 * 1024  # a broadcast photo is at most 5 MB
@@ -37,8 +37,9 @@ def create_app(site):
         if not allowed(site, request):
             return PlainTextResponse("Forbidden", 403)
         if request.method not in {"GET", "HEAD"}:
-            # The session cookie is SameSite=Strict; checking Origin as well stops any other site from writing.
-            if request.headers.get("origin") != site.origin:
+            # The session cookie is SameSite=Strict; checking Origin as well stops any other site from writing. The
+            # partner API and the bank webhooks take no cookie, only their key, so other programs may call them.
+            if request.headers.get("origin") != site.origin and not request.url.path.startswith(("/api/partner/", "/api/sepay/", "/api/pay2s/")):
                 return JSONResponse({"detail": "Yêu cầu không đến từ trang quản trị."}, 403)
             length = request.headers.get("content-length", "0")
             # a chunked body has no length to check up front
@@ -57,7 +58,7 @@ def create_app(site):
 
     app.add_middleware(GZipMiddleware, minimum_size=1024)
     for module in (session, products, market, orders, visitors, revenue, notifications, broadcasts, tools, settings, bot,
-                   users):
+                   users, sources, partner, webhooks):
         app.include_router(module.router, prefix="/api")
 
     @app.get("/{path:path}", include_in_schema=False)

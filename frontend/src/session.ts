@@ -6,7 +6,7 @@ export type Session = {
   has_shop: boolean;
   shop_name: string;
   bot_username: string;
-  attention: { orders?: number; notifications?: number; deposits?: number };
+  attention: { orders?: number; notifications?: number; deposits?: number; market?: number };
 };
 
 export const SessionContext = createContext<{ session: Session; refresh: () => void; signOut: () => void }>(null!);

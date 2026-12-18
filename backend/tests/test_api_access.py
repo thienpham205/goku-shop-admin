@@ -1,5 +1,4 @@
 from contextlib import closing
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import time
@@ -84,11 +83,13 @@ class AccessTests(ShopTestCase):
         bot = self.get("/api/bot", client=member)
         self.assertEqual((bot["connected"], bot["bot_username"], bot["runtime"]["enabled"]), (True, "OwnerShopBot", True))
         self.get("/api/visitors/200", expected=404, client=member)  # the main bot's customer
-        self.call("PUT", "/api/bot/config/sepay", {"values": {"SEPAY_API_TOKEN": "owner_private"}}, client=member)
+        self.call("PUT", "/api/bot/config/telegram", {"values": {"SEPAY_API_TOKEN": "owner_private"}}, client=member)
         self.call("PUT", "/api/bot/config/binance", {"values": {"BINANCE_API_KEY": "owner_binance",
                                                                  "BINANCE_USDT_VND_RATE": "25000"}}, client=member)
-        fields = {field["key"]: field for field in self.get("/api/bot/config/sepay", client=member)["fields"]}
-        self.assertEqual((fields["SEPAY_API_TOKEN"]["value"], fields["SEPAY_API_TOKEN"]["stored"]), ("", True))
+        self.call("PUT", "/api/bot/config/binance", {"values": {"BINANCE_API_SECRET": "owner_binance"}},
+                  expected=400, client=member)  # the API key pasted twice
+        fields = {field["key"]: field for field in self.get("/api/bot/config/telegram", client=member)["fields"]}
+        self.assertEqual((fields["SEPAY_API_TOKEN"]["value"], fields["SEPAY_API_TOKEN"]["stored"]), ("owner_private", True))
         with closing(ShopStore(registry.find("fixture-customer").database)) as personal:
             personal.remember_customer({"id": 200, "first_name": "Owner customer", "username": "owner_customer"})
         visitors = self.get("/api/visitors", client=member)
@@ -109,10 +110,13 @@ class AccessTests(ShopTestCase):
         self.site.database = bot_root / "data" / "shop-123456.sqlite3"
         dotenv = bot_root / ".env"
         dotenv.write_text("# giữ chú thích\nBOT_TOKEN=123456:private_fixture\nCANBOSO_API_KEY=keep\n", encoding="utf-8")
-        self.assertNotIn("private_fixture", json.dumps(self.get("/api/bot/config/telegram")))
+        fields = {field["key"]: field["value"] for field in self.get("/api/bot/config/telegram")["fields"]}
+        self.assertEqual(fields["BOT_TOKEN"], "123456:private_fixture")  # the shop sees its own saved key, masked in the form
         self.call("PUT", "/api/bot/config/telegram", {"values": {"BOT_TOKEN": "987654:wrong"}}, expected=400)
         self.call("PUT", "/api/bot/config/telegram", {"values": {"SHOP_NAME": "Tiệm mới", "BOT_TOKEN": "",
                                                                  "BOT_WELCOME": "Xin chào\nChúc bạn vui!"}})
+        self.call("PUT", "/api/bot/config/telegram", {"values": {"ADMIN_IDS": "@shop_admin, 123456"}})  # usernames or IDs
+        self.call("PUT", "/api/bot/config/telegram", {"values": {"ADMIN_IDS": "@ab"}}, expected=400)
         saved = dotenv.read_text(encoding="utf-8")
         for kept in ("BOT_TOKEN=123456:private_fixture", "# giữ chú thích\n", "CANBOSO_API_KEY=keep", "CATALOG_BRAND_LOGOS=0"):
             self.assertIn(kept, saved)  # an unchecked box is saved as off

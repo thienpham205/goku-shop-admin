@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends
 from app.bot.navigation import search_text
 from app.services.payments.sepay_orders import VN_TIME
 
-from .common import REVENUE_STATES, customer_json, marks
+from .common import REVENUE_STATES, customer_json, marks, money_label
 from .context import Workspace, shop
 
 router = APIRouter()
@@ -25,7 +25,12 @@ def assets(work: Workspace = Depends(shop)):
             SELECT coalesce(sum(CASE WHEN paid_at>=? THEN amount END), 0), coalesce(sum(amount), 0), coalesce(sum(amount-cost), 0)
             FROM bank_orders WHERE state IN ({marks(REVENUE_STATES)}) AND paid_at>=?
         """, (day, *REVENUE_STATES, month)).fetchone()
-        wallets = store.db.execute("SELECT coalesce(sum(delta), 0) FROM wallet_ledger").fetchone()[0]
+        vnd_wallets, usdt_wallets = store.db.execute("""
+            SELECT coalesce(sum(CASE WHEN currency='vnd' THEN delta END), 0), coalesce(sum(CASE WHEN currency='usdt' THEN delta END), 0)
+            FROM wallet_ledger
+        """).fetchone()
+        # What the shop owes its customers' wallets, the Global bot's USDT wallets counted in VND at the shop's rate.
+        wallets = vnd_wallets + usdt_wallets * (work.usdt_rate() or 0) // 100
         owed, owed_count = store.db.execute("""
             SELECT coalesce(sum(cost), 0), count(*) FROM bank_orders
             WHERE state IN ('paid', 'sending', 'supplier_pending', 'awaiting_supplier_funds')
@@ -56,7 +61,7 @@ def refunds(work: Workspace = Depends(shop), q: str = ""):
     with work.store() as store:
         store.db.create_function("shop_search", 1, lambda value: search_text(value or ""), deterministic=True)
         rows = store.db.execute("""
-            SELECT l.reference, l.delta, l.created, l.buyer, o.title, c.display_name, c.username
+            SELECT l.reference, l.delta, l.currency, l.created, l.buyer, o.title, c.display_name, c.username
             FROM wallet_ledger AS l LEFT JOIN bank_orders AS o ON o.code=l.reference
             LEFT JOIN bot_customers AS c ON c.user_id=l.buyer
             WHERE l.kind='refund' AND (?='' OR instr(shop_search(l.reference), ?) > 0 OR instr(shop_search(o.title), ?) > 0
@@ -64,5 +69,7 @@ def refunds(work: Workspace = Depends(shop), q: str = ""):
                   OR instr(CAST(l.buyer AS TEXT), ?) > 0)
             ORDER BY l.id DESC LIMIT 200
         """, (normalized, *[normalized] * 5)).fetchall()
-    return [{"created": row["created"], "order": row["reference"], "title": row["title"] or "", "amount": row["delta"],
-             "customer": customer_json(row)} for row in rows]
+    rate = work.usdt_rate() or 0
+    return [{"created": row["created"], "order": row["reference"], "title": row["title"] or "",
+             "amount": row["delta"] if row["currency"] == "vnd" else row["delta"] * rate // 100,
+             "label": money_label(row["delta"], row["currency"]), "customer": customer_json(row)} for row in rows]

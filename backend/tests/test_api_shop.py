@@ -1,15 +1,18 @@
 from contextlib import closing
 from dataclasses import replace
+from decimal import Decimal
 import json
+import time
 from unittest.mock import patch
 
-from app.services.market import Market
+from app.bot.navigation import folder_design
+from app.services.market import WAITING, Market
 from app.services.shop import ShopStore
 from app.services.supplier import MARKET_PREFIX, OWN_PREFIX, CatalogError, Fulfillment, SupplierProduct, source_ref
 
 from goku_admin import deposit_check
 from goku_admin.auth import password_hash
-from goku_admin.api import orders as orders_api, users as users_api
+from goku_admin.api import broadcasts as broadcasts_api, orders as orders_api, users as users_api
 from goku_admin.api.context import Workspace
 
 from .support import ShopTestCase
@@ -39,6 +42,62 @@ class ShopApiTests(ShopTestCase):
         self.post(f"/api/orders/{order['code']}/cancel", expected=409)
         self.get("/api/orders/TMS000000000000", expected=404)
 
+    def test_partner_api_sells_to_a_customer_key_and_the_shop_can_take_promotions_off(self):
+        self.store.upsert_product("gpt", "Gói GPT", 40_000)
+        self.store.add_stock("gpt", ["g1|pw", "g2|pw"])
+        self.orders.save_promotions(OWN_PREFIX + "gpt", 40_000, [{"kind": "percent", "min": 1, "percent": 10}])
+        self.orders.record_topup(self.orders.create_topup(200, 100_000)["code"], ("t1", 100_000, 0))
+        self.assertFalse(self.get("/api/visitors")["rows"][0]["has_key"])
+        key = self.post("/api/visitors/200/api-key")["key"]
+        self.assertEqual(self.post("/api/visitors/200/api-key")["key"], key)  # Xem shows the same key
+        partner = self.new_client()
+        del partner.headers["Origin"]  # a customer's program: no session, no Origin
+        headers = {"X-API-Key": key}
+        self.assertEqual(partner.get("/api/partner/me", headers=headers).json()["balance"], 100_000)
+        self.assertEqual(partner.get("/api/partner/me", headers={"X-API-Key": "owner.wrong"}).status_code, 401)
+        ref = source_ref(OWN_PREFIX + "gpt")
+        self.assertEqual([(item["id"], item["price"]) for item in partner.get("/api/partner/products", headers=headers).json()],
+                         [(ref, 36_000)])
+        bought = partner.post("/api/partner/orders", json={"product": ref}, headers=headers)
+        self.assertEqual((bought.status_code, bought.json()["state"], bought.json()["amount"]), (201, "paid", 36_000))
+        self.assertEqual(partner.get(f"/api/partner/orders/{bought.json()['code']}", headers=headers).json()["delivery"], None)
+        self.post("/api/visitors/200/promo", {"promo": False})  # Hưởng giá khuyến mãi off: the full price
+        self.assertFalse(self.get("/api/visitors/200")["promo"])
+        self.assertEqual(partner.get("/api/partner/products", headers=headers).json()[0]["price"], 40_000)
+        self.assertEqual(partner.post("/api/partner/orders", json={"product": ref, "quantity": 5}, headers=headers).status_code, 409)
+        renewed = self.post("/api/visitors/200/api-key", {"renew": True})["key"]
+        self.assertNotEqual(renewed, key)
+        self.assertEqual(partner.get("/api/partner/me", headers=headers).status_code, 401)  # Đổi: the old key stops working
+
+    def test_bank_webhooks_pay_the_order_their_transfer_names_once(self):
+        order = self.orders.create(199, self.product)
+        topup = self.orders.create_topup(199, 50_000)
+        hook = self.new_client()
+        del hook.headers["Origin"]
+        url = "/api/pay2s/owner"
+        def transfer(ident, code, amount):
+            return {"transactions": [{"id": ident, "gateway": "MB", "transactionDate": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(time.time() + 7 * 3600)), "transactionNumber": "1",
+                                      "accountNumber": "0123", "content": f"CK {code} GD 123", "transferType": "IN",
+                                      "transferAmount": amount, "checksum": "x"}]}
+        settings = {"PAYMENT_PROVIDER": "pay2s", "PAY2S_TOKEN": "hook-secret"}
+        with patch.object(Workspace, "bot_value", lambda work, key: settings.get(key, "")):
+            self.assertEqual(hook.post(url, json=transfer(1, order["code"], 40_000), headers={"Authorization": "Bearer wrong"}).status_code, 401)
+            answer = hook.post(url, json=transfer(1, order["code"], 40_000), headers={"Authorization": "Bearer hook-secret"})
+            self.assertEqual((answer.status_code, answer.json()), (200, {"success": True}))
+            hook.post(url, json=transfer(1, order["code"], 40_000), headers={"Authorization": "Bearer hook-secret"})  # a retry
+            hook.post(url, json=transfer(2, topup["code"], 50_000), headers={"Authorization": "Bearer hook-secret"})
+            self.assertEqual(hook.post(url, json={"x": 1}, headers={"Authorization": "Bearer hook-secret"}).status_code, 400)
+        self.assertEqual(self.orders.get(order["code"], 199)["state"], "paid")
+        self.assertEqual(self.orders.balance(199), 50_000)
+        settings = {"SEPAY_API_TOKEN": "sepay-secret"}  # SePay is the provider when none is picked
+        with patch.object(Workspace, "bot_value", lambda work, key: settings.get(key, "")):
+            self.assertEqual(hook.post(url, json=transfer(3, order["code"], 1), headers={"Authorization": "Bearer hook-secret"}).status_code, 404)
+            second = self.orders.create(199, self.product)
+            sepay = transfer(4, second["code"], 40_000)["transactions"][0] | {"transferType": "in"}  # SePay posts one transfer
+            self.assertEqual(hook.post("/api/sepay/owner", json=sepay, headers={"Authorization": "Bearer sepay-secret"}).status_code, 401)
+            self.assertEqual(hook.post("/api/sepay/owner", json=sepay, headers={"Authorization": "Apikey sepay-secret"}).json(), {"success": True})
+        self.assertEqual(self.orders.get(second["code"], 199)["state"], "paid")
+
     def test_orders_filter_export_and_revenue(self):
         order = self.paid_order()
         self.orders.finish(self.orders.next_job(), Fulfillment("fulfilled", "demo<account>", "DEMO123"))
@@ -65,6 +124,7 @@ class ShopApiTests(ShopTestCase):
     def test_visitor_wallet_adjustments_are_idempotent_and_convert_currencies(self):
         rows = self.get("/api/visitors")["rows"]
         self.assertEqual([row["username"] for row in rows], ["khach_thu", "nguyen_an"])
+        self.assertTrue(all(row["seen"] for row in rows))  # when each last wrote to the bot
         self.assertEqual([row["buyer"] for row in self.get("/api/visitors?q=nguyen+an")["rows"]], [200])
         self.assertEqual(self.get("/api/visitors?buyer=199")["selected"]["username"], "khach_thu")
         reference = "ADMIN-" + "a" * 32
@@ -81,20 +141,50 @@ class ShopApiTests(ShopTestCase):
         self.assertEqual(self.orders.balance(199), 80_000)
         detail = self.get("/api/visitors/199")
         self.assertEqual([entry["delta"] for entry in detail["history"]], [-10_000, 90_000])
-        convert = {"action": "credit", "amount": "14.4", "reference": "ADMIN-" + "c" * 32, "currency": "cny",
-                   "cny_rate": "7.2", "vnd_rate": "25500"}
-        self.assertEqual(self.post("/api/visitors/199/wallet", convert)["preview"]["amount"], 51_000)
+        convert = {"action": "credit", "amount": "14.4", "reference": "ADMIN-" + "c" * 32, "currency": "cny", "cny_rate": "7.2"}
+        self.assertEqual(self.post("/api/visitors/199/wallet", convert)["preview"]["amount"], 200)  # 2 USDT in cents
         self.assertEqual(self.orders.balance(199), 80_000)  # a preview writes nothing
         self.post("/api/visitors/199/wallet", convert | {"cny_rate": "0"}, expected=400)
-        self.assertEqual(self.post("/api/visitors/199/wallet", convert | {"currency": "usdt", "amount": "0,5"})["preview"]["amount"],
-                         12_750)
+        # USDT goes to the Global bot's USDT wallet, kept apart from the VND one
+        self.assertEqual(self.post("/api/visitors/199/wallet", convert | {"currency": "usdt", "amount": "0,5"})["balance"], 50)
+        self.post("/api/visitors/199/wallet", convert | {"currency": "usdt", "amount": "1", "action": "debit",
+                                                         "reference": "ADMIN-" + "d" * 32}, expected=409)
+        self.assertEqual(self.orders.balance(199), 80_000)
+        self.assertEqual(self.get("/api/visitors?sort=usdt")["rows"][0]["usdt"], 50)
+        self.assertEqual(self.get("/api/visitors?sort=usdt&order=asc")["rows"][-1]["buyer"], 199)
+        self.assertEqual(self.get("/api/visitors?sort=usdt")["rows"][0]["currency"], "usdt")  # its last wallet change
         self.assertEqual(self.get("/api/visitors")["rows"][0]["username"], "khach_thu")
         self.get("/api/visitors/999", expected=404)
+
+        # Deposits and the admin's wallet changes are listed with the orders, never as something to deliver.
+        waiting = self.orders.create_topup(199, 20_000)
+        paid = self.orders.create_topup(199, 50_000)
+        self.orders.record_topup(paid["code"], ("entry-paid", 55_000, paid["created"]))
+        rows = {row["code"]: row for row in self.get("/api/orders?buyer=199")["rows"]}
+        shown = lambda code: tuple(rows[code][key] for key in ("title", "state", "amount", "paid", "entry", "cancellable"))
+        self.assertEqual(shown(waiting["code"]), ("Nạp ví", "pending", 20_000, None, True, False))
+        self.assertEqual(shown(paid["code"]), ("Nạp ví", "credited", 50_000, 55_000, True, False))
+        self.assertEqual(shown(reference), ("Nạp ví bởi Admin", "credited", 90_000, 90_000, True, False))
+        self.assertEqual(shown(debit["reference"]), ("Trừ ví bởi Admin", "debited", -10_000, -10_000, True, False))
+        self.assertEqual((rows[convert["reference"]]["amount"], rows[convert["reference"]]["paid_label"]), (None, "0.50 USDT"))
+        self.assertEqual({row["code"] for row in self.get("/api/orders?state=credited")["rows"]}, {paid["code"], reference, convert["reference"]})
+        self.assertEqual(self.get("/api/orders?q=nap+vi")["total"], 4)
+        self.assertEqual(self.get("/api/orders?view=waiting")["rows"], [])
+        self.assertIn(paid["code"], self.client.get("/api/orders/export").text)
 
     def test_blocking_top_buyers_and_export(self):
         order = self.paid_order()
         self.orders.finish(self.orders.next_job(), Fulfillment("fulfilled", "user:pass", "P1"))
-        self.assertEqual([row["buyer"] for row in self.get("/api/visitors?view=top")["rows"]], [200])
+        top = self.get("/api/visitors?view=top&limit=50")
+        self.assertEqual([(row["buyer"], row["orders"]) for row in top["rows"]], [(200, 1)])
+        self.assertEqual(top["revenue"], order["amount"])
+        self.post("/api/visitors/199/ctv", {"ctv": True})
+        self.assertEqual([row["buyer"] for row in self.get("/api/visitors?view=ctv")["rows"]], [199])
+        with self.store.db:
+            self.store.db.execute("UPDATE bot_customers SET referrer=200, referred=? WHERE user_id=199", (int(time.time()),))
+        self.assertEqual({key: value for key, value in self.get("/api/visitors/referrers").items() if key != "month"},
+                         {"total": 1, "rows": [{"buyer": 200, "name": "Nguyễn An", "username": "nguyen_an", "invited": 1, "earned": 0}]})
+        self.assertEqual(self.get("/api/visitors/referrers?month=2020-01")["total"], 0)
         self.post("/api/visitors/999/block", {"blocked": True}, expected=404)
         self.post("/api/visitors/199/block", {"blocked": "nope"}, expected=400)
         self.post("/api/visitors/199/block", {"blocked": True})
@@ -173,6 +263,46 @@ class ShopApiTests(ShopTestCase):
         self.post(f"/api/broadcasts/{jobs[1]['id']}/unpin")
         states = [row[0] for row in self.store.db.execute("SELECT state FROM broadcasts ORDER BY id")]
         self.assertEqual(states, ["unpinning", "done"])  # the text-only message was never pinned
+        send({"text": "Hello", "scope": "global"}, None, 400)  # this shop has no Global bot
+        send({"text": "Chỉ VN", "scope": "vn"})
+        self.assertEqual(self.get("/api/broadcasts")["jobs"][0]["bot"], "vn")
+        self.assertEqual(self.get("/api/broadcasts")["audience"], {"vn": 2, "global": 0})
+        with patch.object(broadcasts_api, "english", return_value="Translated") as translate:
+            send({"text": "Tự dịch", "translate": "1"})  # Tự dịch: customers who chose English get the translation
+            send({"text": "Không dịch"})
+        self.assertEqual(translate.call_count, 1)
+        self.assertEqual(self.store.db.execute("SELECT text_en FROM broadcasts WHERE text='Tự dịch'").fetchone()[0], "Translated")
+
+    def test_each_other_source_has_its_key_balance_and_catalog(self):
+        self.get("/api/sources", expected=404)  # only the operator
+        self.login("fixture", "fixture-password")
+        self.assertEqual(len(self.get("/api/sources")), 8)
+        self.get("/api/sources/nope", expected=404)
+        self.call("PUT", "/api/sources/sson", {"key": "has space in it"}, expected=400)
+        self.call("PUT", "/api/wallets/settings", {"bep20": "0x" + "12" * 20, "binance_pay": "", "rate": "25000"})
+        read = (Decimal("2.5"), [{"sku": "7", "name": "ChatGPT Plus", "stock": 3, "price": Decimal("4.2")}])
+        with patch("app.services.market.fetch_provider", side_effect=CatalogError("Em store (SSON) trả về HTTP 401.")):
+            self.call("PUT", "/api/sources/sson", {"key": "wrong-key-123"}, expected=400)
+        self.assertFalse(self.get("/api/sources/sson")["key"])
+        with patch("app.services.market.fetch_provider", return_value=read):
+            self.assertEqual(self.call("PUT", "/api/sources/sson", {"key": "sson-key-123"}), {"products": 1})
+        state = self.get("/api/sources/sson")
+        self.assertNotIn("sson-key-123", json.dumps(state))
+        self.assertEqual((state["key"], state["balance"], state["balance_vnd"], state["currency"]), (True, "2.5", 62_500, "USDT"))
+        item = state["items"][0]
+        self.assertEqual((item["name"], item["stock"], item["amount"], item["source_price"], item["price"], item["brand"]),
+                         ("ChatGPT Plus", 3, "4.2", 105_000, 105_000, "ChatGPT"))
+        self.call("PUT", f"/api/wallets/source/{item['id']}/price", {"price": "120.000"})
+        self.assertEqual(self.get("/api/wallets/source")["items"], [])  # the main source's tab keeps to its own goods
+
+        self.login("owner", "owner-password")  # a shop finds it in the one market, beside the main source's goods
+        listing = next(row for row in self.get("/api/market/listings") if row["id"] == item["id"])
+        self.assertEqual((listing["source"], listing["price"], listing["stock"]), (True, 120_000, 3))
+        self.assertNotIn("sson", json.dumps(listing).lower())  # nor which supplier the admin buys it from
+
+        self.login("fixture", "fixture-password")
+        self.call("PUT", "/api/sources/sson", {"key": "", "forget": True})
+        self.assertEqual(self.get("/api/sources/sson")["items"][0]["stock"], 0)
 
     def test_admin_source_reaches_shops_through_the_market(self):
         operator = self.new_client()
@@ -189,22 +319,41 @@ class ShopApiTests(ShopTestCase):
             status = self.get("/api/wallets/source", client=operator)
         self.assertEqual((status["key"], status["seller"], status["listed"], status["balance"]), (True, "fixture", 1, 900_000))
         self.assertNotIn("admin-key-123", json.dumps(status))  # the key never goes back to the browser
+        item, = status["items"]
+        self.assertEqual((item["source_price"], item["price"], item["own_price"]), (40_000, 40_000, None))
+        price = f"/api/wallets/source/{item['id']}/price"
+        self.call("PUT", price, {"price": "12"}, expected=400, client=operator)
+        self.call("PUT", price, {"price": "52.000"}, expected=404)  # only the admin prices the source
+        self.assertEqual(self.call("PUT", price, {"price": "52.000"}, client=operator), {"price": 52_000})
+        self.assertEqual(self.call("PUT", price, {"price": ""}, client=operator), {"price": 40_000})  # back to the source price
 
         self.assertEqual(self.get("/api/products")["products"], [])  # the source is not in the shop until it takes a product
         listing = next(row for row in self.get("/api/market/listings") if row["source"])
         self.assertEqual((listing["bot"], listing["price"], listing["min_price"], listing["stock"]), ("", 40_000, 40_000, 3))
         self.post(f"/api/market/listings/{listing['id']}/resell", {"price": "39.000"}, expected=400)  # under the source price
-        reference = self.post(f"/api/market/listings/{listing['id']}/resell", {"price": "55.000"})["ref"]
+        # The browser form sends the featured checkbox as "on".
+        reference = self.post(f"/api/market/listings/{listing['id']}/resell", {"price": "55.000", "featured": "on"})["ref"]
+        sellers = self.get("/api/wallets/source", client=operator)["items"][0]["resellers"]
+        self.assertEqual([seller["account"] for seller in sellers], ["owner"])
+        # Hidden, it is off the market and out of every shop, but the admin still sees who resells it.
+        hide = f"/api/wallets/source/{item['id']}/visibility"
+        self.call("PUT", hide, {"hidden": True}, expected=404)  # only the admin
+        self.call("PUT", hide, {"hidden": True}, client=operator)
+        row = self.get("/api/wallets/source", client=operator)["items"][0]
+        self.assertEqual((row["hidden"], len(row["resellers"])), (True, 1))
+        self.assertEqual((self.get("/api/market/listings"), self.get("/api/market/reselling"), self.get("/api/products")["products"]),
+                         ([], [], []))
+        self.post(f"/api/market/listings/{listing['id']}/resell", {"price": "55.000"}, expected=404)
+        self.call("PUT", hide, {"hidden": False}, client=operator)
         row = self.get("/api/products")["products"][0]
         self.assertEqual((row["ref"], row["source"], row["price"], row["brand"]), (reference, "market", 55_000, "Khác"))
-        self.post("/api/bot/featured", {"action": "add", "product": reference})
         self.assertEqual([item["ref"] for item in self.get("/api/bot/featured")["featured"]], [reference])
 
         # A price change at the source reaches every shop; this one took the product, so it can stop selling it.
         with patch("app.services.market.fetch_products", return_value=[replace(source[0], amount="45000")]):
             self.assertEqual(self.post("/api/wallets/source/sync", client=operator), {"products": 1})
         events = self.get("/api/notifications")
-        self.assertEqual((events["unseen"], events["events"][0]["kind"], events["events"][0]["ref"]), (1, "Đổi giá", reference))
+        self.assertEqual((events["unseen"], events["events"][0]["heading"], events["events"][0]["ref"]), (1, "Giá nguồn hàng đã thay đổi", reference))
         self.call("PUT", f"/api/products/{reference}", {"limit": "", "sale_price": "44.000"}, expected=400)  # under the new price
         self.post(f"/api/products/{reference}/visibility", {"hidden": True})
         self.assertTrue(self.get("/api/notifications")["events"][0]["hidden"])
@@ -236,7 +385,18 @@ class ShopApiTests(ShopTestCase):
         self.assertEqual((own["category"], own["description"], own["guide"]), ("Canva", "Dùng riêng", "Đổi mật khẩu\nngay"))
         self.assertEqual((detail["source"], detail["brand"]), ("own", "Canva"))  # listed under the chosen category
         self.post(f"/api/products/{reference}/stock", {"items": "acc3|pw"})
+        # Quantity promotions: one tier per kind and minimum, prices under the bot price.
+        tiers = [{"kind": "percent", "min": "2", "value": "10"}, {"kind": "bonus", "min": "3", "value": "1"},
+                 {"kind": "price", "min": "5", "value": "25.000", "usdt": "1"}]
+        self.call("PUT", f"/api/products/{reference}/promotions", {"tiers": tiers[:1] * 2}, expected=400)
+        self.call("PUT", f"/api/products/{reference}/promotions", {"tiers": [{"kind": "price", "min": "2", "value": "30000"}]},
+                  expected=400)
+        self.call("PUT", f"/api/products/{reference}/promotions", {"tiers": tiers})
+        self.assertEqual(self.get(f"/api/products/{reference}")["promotions"],
+                         [{"kind": "percent", "min": 2, "percent": 10}, {"kind": "bonus", "min": 3, "bonus": 1},
+                          {"kind": "price", "min": 5, "price": 25_000, "usdt": 100}])
         self.call("PUT", f"/api/products/{reference}", {"name": "Netflix Premium", "price": "35000"})
+        self.assertEqual(len(self.get(f"/api/products/{reference}")["promotions"]), 3)  # an edit keeps them
         row = self.store.product(sku)
         self.assertEqual((row["name"], row["price"], row["category"], row["guide"]), ("Netflix Premium", 35_000, None, ""))
         self.assertEqual(self.get(f"/api/products/{reference}")["brand"], "Netflix")  # back to the brand in its name
@@ -252,6 +412,66 @@ class ShopApiTests(ShopTestCase):
         self.call("DELETE", f"/api/products/{reference}")
         self.assertIsNone(self.store.product(sku))
         self.get(f"/api/products/{reference}", expected=404)
+
+    def test_new_product_lists_on_the_market_and_stock_is_managed_in_bulk(self):
+        base = {"name": "ChatGPT Plus 1 tháng", "price": "70000", "kind": "manual", "ctv_price": "65000", "usdt_price": "2.7"}
+        self.post("/api/products", base | {"market_price": "60000", "market_min_price": "50000"}, expected=400)  # min under price
+        reference = self.post("/api/products", base | {"market_price": "60000"})["ref"]
+        row = next(row for row in self.get("/api/products")["products"] if row["ref"] == reference)
+        self.assertEqual((row["kind"], row["ctv_price"], row["usdt_price"], row["remaining"]), ("manual", 65_000, 270, None))
+        mine = self.get("/api/market/mine")["listings"]
+        self.assertEqual([(item["price"], item["min_price"]) for item in mine], [(60_000, 60_000)])
+        self.assertEqual(row["on_market"], mine[0]["id"])
+        # A "manual" product sells on the market too: a reseller's order waits until this shop hands it over.
+        self.assertEqual((mine[0]["manual"], mine[0]["stock"]), (True, None))
+        with closing(Market(self.registry.root / "market.sqlite3")) as market:
+            market.resell(mine[0]["id"], "ctv1", "CtvBot")
+            market.adjust("ctv1", 100_000, "seed")
+            job = {"code": "C1", "quantity": 1, "product_id": MARKET_PREFIX + str(mine[0]["id"])}
+            self.assertIs(market.deliver("ctv1", job), WAITING)
+        self.assertEqual([(row["bot"], row["code"], row["cost"]) for row in self.get("/api/market/waiting")], [("CtvBot", "C1", 60_000)])
+        self.post("/api/market/waiting", {"reseller": "ctv1", "code": "C1", "delivery": " "}, expected=400)
+        self.post("/api/market/waiting", {"reseller": "ctv1", "code": "C1", "delivery": "acc|pw"})
+        self.post("/api/market/waiting", {"reseller": "ctv1", "code": "C1", "cancel": True}, expected=409)  # already handed over
+        self.assertEqual(self.get("/api/market/waiting"), [])
+        with closing(Market(self.registry.root / "market.sqlite3")) as market:
+            self.assertEqual(market.deliver("ctv1", job), "acc|pw")  # the reseller's bot now delivers it
+        sku = mine[0]["sku"]
+        # So does a slot, with the email of the reseller's customer.
+        self.store.set_kind(sku, "slot")
+        self.assertEqual([(row["kind"], row["manual"]) for row in self.get("/api/market/mine")["listings"]], [("slot", True)])
+        with closing(Market(self.registry.root / "market.sqlite3")) as market:
+            market.adjust("ctv1", 60_000, "seed")
+            job = {"code": "C2", "quantity": 1, "product_id": MARKET_PREFIX + str(mine[0]["id"]),
+                   "purchase_data": '{"quantity":1,"customer_email":"a@b.vn"}'}
+            self.assertIs(market.deliver("ctv1", job), WAITING)
+        self.assertEqual([(row["code"], row["email"]) for row in self.get("/api/market/waiting")], [("C2", "a@b.vn")])
+        self.assertEqual(self.get("/api/session")["attention"]["market"], 1)
+        self.post("/api/market/waiting", {"reseller": "ctv1", "code": "C2", "delivery": "Đã thêm"})
+        self.assertEqual(self.get("/api/market/trades")["rows"][0]["email"], "a@b.vn")
+        self.assertEqual(self.get("/api/session")["attention"]["market"], 0)
+        self.store.set_kind(sku, "manual")
+        self.orders.db.execute("""INSERT INTO bank_orders (code, buyer, product_id, title, amount, cost, created, state)
+                                  VALUES ('TMS0000000000A1', 200, ?, 'ChatGPT Plus 1 tháng', 70000, 0, 1, 'manual')""", (OWN_PREFIX + sku,))
+        self.orders.db.commit()
+        self.assertEqual([row["code"] for row in self.get("/api/orders?view=preorder")["rows"]], ["TMS0000000000A1"])
+        self.assertEqual(self.get("/api/orders/counts")["waiting"], 1)
+        self.assertEqual(self.post("/api/orders/TMS0000000000A1/complete", {"reply": "acc|pw"}), {})
+        self.assertTrue(self.get("/api/orders?view=preorder")["rows"][0]["delivered_at"])
+
+        reference = self.post("/api/products", {"name": "Canva năm", "price": "20000", "items": "a1|p1\na2|p2\na3|p3"})["ref"]
+        self.assertIsNone(next(row for row in self.get("/api/products")["products"] if row["ref"] == reference)["on_market"])
+        items = {item["content"]: item for item in self.get(f"/api/products/{reference}")["own"]["items"]}
+        self.assertTrue(all(item["added"] for item in items.values()))
+        first, second = (items[key]["id"] for key in ("a1|p1", "a2|p2"))
+        self.call("PUT", f"/api/products/{reference}/items/{first}", {"content": "a2|p2"}, expected=409)  # already there
+        self.call("PUT", f"/api/products/{reference}/items/{first}", {"content": "a1|new"})
+        self.assertEqual(self.post(f"/api/products/{reference}/items/sold", {"ids": [first, first]}), {"marked": 1})
+        self.call("PUT", f"/api/products/{reference}/items/{first}", {"content": "x"}, expected=409)  # sold: kept as it was
+        self.assertEqual(self.post(f"/api/products/{reference}/items/remove", {"ids": [first, second, 999]}), {"removed": 1})
+        items = self.get(f"/api/products/{reference}")["own"]["items"]
+        self.assertEqual(sorted((item["content"], item["hand"]) for item in items), [("a1|new", True), ("a3|p3", False)])
+        self.assertEqual(next(row for row in self.get("/api/products")["products"] if row["ref"] == reference)["remaining"], 1)
 
     def test_slot_products_ctv_prices_and_sales_settings(self):
         reference = self.post("/api/products", {"name": "YouTube slot 1 năm", "price": "50000", "kind": "slot"})["ref"]
@@ -283,9 +503,10 @@ class ShopApiTests(ShopTestCase):
         self.call("PUT", "/api/settings/sales", {"topup_bonus_until": "31/12/2026"}, expected=400)
         self.call("PUT", "/api/settings/sales", {"topup_bonus_percent": "10", "topup_bonus_min": "100.000",
                                                  "topup_bonus_until": "2026-12-31", "referral_percent": "5", "restock_notice": True})
+        self.call("PUT", "/api/settings/sales", {"referral_amount": "15.000"})  # one dialog keeps the other settings
         sales = self.get("/api/settings/sales")
-        self.assertEqual((sales["topup_bonus_percent"], sales["topup_bonus_min"], sales["topup_bonus_until"], sales["restock_notice"]),
-                         ("10", "100000", "2026-12-31", True))
+        self.assertEqual((sales["topup_bonus_percent"], sales["topup_bonus_min"], sales["topup_bonus_until"], sales["restock_notice"],
+                          sales["referral_percent"], sales["referral_amount"]), ("10", "100000", "2026-12-31", True, "5", "15000"))
         self.store.remember_customer({"id": 201, "first_name": "Bạn"})
         self.orders.refer(201, 200)
         self.assertEqual([(row["buyer"], row["invited"]) for row in sales["referrers"]], [])
@@ -306,8 +527,6 @@ class ShopApiTests(ShopTestCase):
         own, gpt = source_ref(OWN_PREFIX + "netflix"), source_ref(OWN_PREFIX + "gpt")
         page = self.get("/api/bot/featured")
         self.assertEqual(page["featured"], [])
-        self.assertEqual([brand["key"] for brand in page["preview"]["brands"]], ["netflix", "other"])  # the brands the bot lists
-        self.assertEqual({choice["name"] for choice in page["choices"]}, {"Netflix 1 tháng", "Gói GPT"})
         for reference in (gpt, own):
             self.post("/api/bot/featured", {"action": "add", "product": reference})
         self.assertEqual(self.orders.featured(), [OWN_PREFIX + "gpt", OWN_PREFIX + "netflix"])
@@ -315,16 +534,29 @@ class ShopApiTests(ShopTestCase):
         self.assertEqual(self.orders.featured(), [OWN_PREFIX + "netflix", OWN_PREFIX + "gpt"])
         picks = [pick["text"] for pick in self.get("/api/bot/featured")["preview"]["picks"]]
         self.assertEqual(picks, ["Netflix 1 tháng | 30k | 📦 1", "Gói GPT | 40k | 📦 3"])  # as the bot's buttons show them
-        self.post("/api/bot/featured", {"action": "down", "product": own})
+        self.post("/api/bot/featured", {"action": "move", "product": gpt, "position": 1})  # dragged to the top
+        self.assertEqual(self.orders.featured(), [OWN_PREFIX + "gpt", OWN_PREFIX + "netflix"])
         self.post("/api/bot/featured", {"action": "remove", "product": gpt})
         self.assertEqual(self.orders.featured(), [OWN_PREFIX + "netflix"])
         self.post("/api/bot/featured", {"action": "add", "product": "0" * 24}, expected=404)
         self.post("/api/bot/featured", {"action": "up", "product": gpt}, expected=400)
 
-        self.call("PUT", "/api/bot/folders", {"order": ["other", "netflix", "other"]})
-        self.assertEqual(self.store.settings()["brand_order"], "other,netflix")  # what the bot reads
-        self.assertEqual([brand["label"] for brand in self.get("/api/bot/featured")["preview"]["brands"]], ["Khác", "Netflix"])
-        self.call("PUT", "/api/bot/folders", {"order": ["no-such-brand"]}, expected=400)
+        # Thiết kế folder: the menu rows, folder names and moving a product, as the bot reads them.
+        page = self.get("/api/bot/folders")
+        self.assertEqual([[folder["key"] for folder in row] for row in page["rows"]], [["netflix", "other"]])
+        self.assertEqual({item["name"]: item["folder"] for item in page["products"]}, {"Netflix 1 tháng": "netflix", "Gói GPT": "other"})
+        self.call("PUT", "/api/bot/folders", {"rows": [["f1"], ["other", "netflix"]], "names": {"f1": "🔥 Hot", "netflix": "Phim"}})
+        self.post("/api/bot/folders/assign", {"product": gpt, "folder": "f1"})
+        self.assertEqual(folder_design(self.store.settings())[2], {OWN_PREFIX + "gpt": "f1"})
+        page = self.get("/api/bot/folders")
+        self.assertEqual([[folder["label"] for folder in row] for row in page["rows"]], [["🔥 Hot"], ["Phim"]])  # Khác is empty now
+        self.post("/api/bot/folders/assign", {"product": gpt, "folder": "f9"}, expected=400)
+        self.call("PUT", "/api/bot/folders", {"rows": [["f2"]], "names": {}}, expected=400)  # a folder needs a name
+        self.call("PUT", "/api/bot/folders", {"rows": [["netflix", "other", "gemini", "canva", "capcut"]], "names": {}}, expected=400)
+        self.call("PUT", "/api/bot/folders", {"rows": [["netflix"]], "names": {}})  # removing f1 sends GPT back to its brand
+        self.assertEqual(folder_design(self.store.settings())[2], {})
+        self.post("/api/bot/folders/reset", {})
+        self.assertEqual(folder_design(self.store.settings())[0], [])
 
     def test_visitor_search_reads_orders_and_assets_and_revenue_break_down(self):
         order = self.paid_order()
@@ -355,7 +587,14 @@ class ShopApiTests(ShopTestCase):
         offered = self.get("/api/market/listings")
         self.assertEqual([(row["bot"], row["name"], row["stock"], row["resold"]) for row in offered],
                          [("OtherBot", "Netflix chợ", 2, False)])
-        reference = self.post(f"/api/market/listings/{listing}/resell")["ref"]
+        self.post(f"/api/market/listings/{listing}/resell", {"auto_update": "false", "name": ""}, expected=400)  # needs a name
+        reference = self.post(f"/api/market/listings/{listing}/resell",
+                              {"auto_update": "false", "name": "Netflix của shop", "description": "Riêng", "trust": "on"})["ref"]
+        row = self.get("/api/market/reselling")[0]
+        self.assertEqual((row["display_name"], row["own"]["description"], row["trust"]), ("Netflix của shop", "Riêng", True))
+        self.call("PUT", f"/api/market/listings/{listing}/resell", {"price": "35.000"})  # follow the seller again, no trust
+        row = self.get("/api/market/reselling")[0]
+        self.assertEqual((row["display_name"], row["trust"]), ("Netflix chợ", False))
         product_id = MARKET_PREFIX + str(listing)
         self.assertEqual(self.orders.offer(product_id)["sale_price"], 35_000)  # starts at the seller's minimum
         row = next(row for row in self.get("/api/products")["products"] if row["ref"] == reference)
@@ -363,9 +602,31 @@ class ShopApiTests(ShopTestCase):
         self.assertEqual(self.get(f"/api/products/{reference}")["market"]["min_price"], 35_000)
         self.call("PUT", f"/api/products/{reference}", {"sale_price": "34000"}, expected=400)
         self.call("PUT", f"/api/products/{reference}", {"sale_price": "45000"})
+        # A promotion may not take the price under the seller's minimum, free units included.
+        self.call("PUT", f"/api/products/{reference}/promotions", {"tiers": [{"kind": "percent", "min": "1", "value": "30"}]},
+                  expected=400)
+        self.call("PUT", f"/api/products/{reference}/promotions", {"tiers": [{"kind": "bonus", "min": "1", "value": "1"}]},
+                  expected=400)
+        bonus = {"kind": "bonus", "min": "5", "value": "1"}  # 37.500 each, but 30.000 with 20% off as well
+        self.call("PUT", f"/api/products/{reference}/promotions", {"tiers": [bonus]})
+        self.call("PUT", f"/api/products/{reference}/promotions", {"tiers": [bonus, {"kind": "percent", "min": "1", "value": "20"}]},
+                  expected=400)
+        self.call("PUT", f"/api/products/{reference}/promotions", {"tiers": [{"kind": "percent", "min": "1", "value": "20"}]})
+        row = next(row for row in self.get("/api/products")["products"] if row["ref"] == reference)
+        self.assertEqual((row["price"], len(row["promotions"])), (36_000, 1))  # the bot price of one unit after 20% off
         resold = self.get("/api/market/reselling")
         self.assertEqual([(row["price"], row["sale_price"]) for row in resold], [(30_000, 45_000)])
         self.post("/api/market/listings/999/resell", expected=404)
+        # The shop's own name, brand, description and guide for what it resells; the seller's listing stays as it is.
+        change = {"name": "Netflix riêng tư", "category": "Spotify", "description": "Mô tả shop", "guide": "Hướng dẫn shop", "price": "48.000"}
+        self.call("PUT", f"/api/market/listings/{listing}/resell", change | {"price": "34.000"}, expected=400)
+        self.call("PUT", f"/api/market/listings/{listing}/resell", change | {"category": "Không có"}, expected=400)
+        self.call("PUT", f"/api/market/listings/{listing}/resell", change)
+        row = self.get("/api/market/reselling")[0]
+        self.assertEqual((row["display_name"], row["name"], row["brand"], row["own"]["guide"], row["sale_price"]),
+                         ("Netflix riêng tư", "Netflix chợ", "Spotify", "Hướng dẫn shop", 48_000))
+        self.call("PUT", f"/api/market/listings/{listing}/resell", {"price": "48.000"})  # empty fields: the seller's again
+        self.assertEqual(self.get("/api/market/reselling")[0]["display_name"], "Netflix chợ")
 
         self.store.upsert_product("own", "Canva năm", 20_000)
         self.assertEqual([choice["sku"] for choice in self.get("/api/market/mine")["choices"]], ["own"])
@@ -376,7 +637,16 @@ class ShopApiTests(ShopTestCase):
         self.assertEqual([(row["name"], row["price"], row["min_price"]) for row in mine["listings"]], [("Canva năm", 20_000, 25_000)])
         self.assertEqual(mine["choices"], [])
         own_listing = mine["listings"][0]["id"]
-        self.assertNotIn(own_listing, [row["id"] for row in self.get("/api/market/listings")])  # not offered back to itself
+        # The seller edits the product and its market prices in one go.
+        edit = {"name": "Canva Pro năm", "price": "21.000", "min_price": "26.000", "kind": "account", "description": "Dùng riêng", "guide": "Đăng nhập"}
+        self.call("PUT", f"/api/market/listings/{own_listing}", edit | {"min_price": "20.000"}, expected=400)
+        self.call("PUT", f"/api/market/listings/{listing}", edit, expected=403)  # someone else's listing
+        self.call("PUT", f"/api/market/listings/{own_listing}", edit)
+        row = self.get("/api/market/mine")["listings"][0]
+        self.assertEqual((row["name"], row["price"], row["min_price"], row["own"]["guide"], self.store.product("own")["name"]),
+                         ("Canva Pro năm", 21_000, 26_000, "Đăng nhập", "Canva Pro năm"))
+        mine = next(row for row in self.get("/api/market/listings") if row["id"] == own_listing)
+        self.assertEqual((mine["mine"], mine["resold"]), (True, False))  # listed for everyone, marked as its own
         self.post(f"/api/market/listings/{own_listing}/resell", expected=400)
         self.call("DELETE", f"/api/market/listings/{listing}", expected=403)  # only the seller takes it off
         self.call("DELETE", f"/api/market/listings/{own_listing}")
@@ -395,7 +665,7 @@ class ShopApiTests(ShopTestCase):
         self.call("PUT", "/api/wallets/settings", {"bep20": "0x123", "binance_pay": "", "rate": "25000"}, expected=400)
         self.call("PUT", "/api/wallets/settings", {"bep20": "0x" + "12" * 20, "binance_pay": "", "rate": "0"}, expected=400)
         self.call("PUT", "/api/wallets/settings", {"bep20": "0x" + "12" * 20, "binance_pay": "", "rate": "25000"})
-        self.post("/api/users/owner/wallet", {"action": "deposit", "amount": "50000"}, expected=400)  # no cash deposits
+        self.post("/api/users/owner/wallet", {"action": "deposit", "amount": "50000"}, expected=400)  # a credit by hand needs a reason
 
         self.login("owner", "owner-password")
         self.assertEqual(self.get("/api/market/wallet")["deposit"], {"bep20": "0x" + "12" * 20, "binance_pay": "", "rate": 25_000})
@@ -418,9 +688,11 @@ class ShopApiTests(ShopTestCase):
         self.post(f"/api/wallets/deposits/{request['id']}", {"approve": True}, expected=409)  # credited once
         self.assertEqual(self.get("/api/wallets")["balances"], [{"username": "owner", "balance": 250_000, "held": 0, "trusted": False}])
         self.post("/api/users/owner/wallet", {"action": "withdrawal", "amount": "300000"}, expected=400)
-        self.assertEqual(self.post("/api/users/owner/wallet", {"action": "withdrawal", "amount": "50000"})["balance"], 200_000)
-        self.assertEqual([entry["kind"] for entry in self.get("/api/users/owner")["wallet"]["history"]],
-                         ["Rút ví chợ", "Nạp ví chợ"])
+        self.post("/api/users/owner/wallet", {"action": "bonus", "amount": "30000", "note": "x"}, expected=400)
+        self.assertEqual(self.post("/api/users/owner/wallet", {"action": "deposit", "amount": "30.000", "note": "TxID quá hạn"})["balance"], 280_000)
+        self.assertEqual(self.post("/api/users/owner/wallet", {"action": "withdrawal", "amount": "80000"})["balance"], 200_000)
+        self.assertEqual([(entry["kind"], entry["note"]) for entry in self.get("/api/users/owner")["wallet"]["history"]][:2],
+                         [("Rút ví chợ", ""), ("Nạp ví chợ", "TxID quá hạn")])
         self.assertEqual(self.get("/api/session")["attention"], {"deposits": 0})
 
         self.login("owner", "owner-password")
@@ -475,14 +747,37 @@ class ShopApiTests(ShopTestCase):
                          [("Nhập", 31_000, 45_000, 14_000, 15_500)])
         self.assertEqual(self.get("/api/market/ranking")[0]["sold"], 1)
         self.assertEqual([row["note"] for row in self.get("/api/market/changes")], ["Giá chợ: 30.000 → 31.000"])
+        notice = self.get("/api/notifications")
+        self.assertEqual((notice["unseen"], notice["events"][0]["heading"], notice["events"][0]["ref"]),
+                         (1, "Sản phẩm chợ đã thay đổi", source_ref(MARKET_PREFIX + str(listing["id"]))))
+        self.post("/api/notifications/seen")
+        self.assertEqual(self.get("/api/session")["attention"]["notifications"], 0)
+        row = trades["rows"][0]
+        self.assertEqual((row["seller_bot"], row["buyer_bot"], row["balance_after"], row["state_label"]),
+                         ("SellerBot", "ExampleShopBot", 100_000 - 31_000, "Hoàn tất"))
+        self.assertEqual(self.get("/api/market/holds?side=sold"), [])  # this shop sold nothing through the market
 
         code = self.store.create_warranty(order["code"], 200, "Lỗi")
         self.post(f"/api/warranty/{code}/reply", {"reply": "Hoàn tiền", "outcome": "refunded"})
         self.assertEqual(self.get("/api/market/wallet")["balance"], 100_000 - 31_000 + 15_500)  # the held half came back
+        # The buyer sees what is held per order and may release it to the seller early.
+        self.orders.record_topup(self.orders.create_topup(200, 45_000)["code"], ("t2", 45_000, 0))
+        _, second = self.orders.create_wallet_order(200, product, 45_000, None)
+        with closing(Market(self.registry.root / "market.sqlite3")) as market:
+            self.assertEqual(market.deliver("owner", {"code": second["code"], "quantity": 1, "product_id": product.product_id}), "a2|p")
+        holds = self.get("/api/market/holds")
+        self.assertEqual([(row["code"], row["state"], row["amount"], row["paid"], row["left"], row["refunded"], row["bot"]) for row in holds],
+                         [(second["code"], "held", 15_500, 15_500, 15_500, 0, "SellerBot"),
+                          (order["code"], "refunded", 15_500, 15_500, 0, 15_500, "SellerBot")])
+        self.post("/api/market/holds/release", {"code": order["code"]}, expected=409)  # refunded, nothing held
+        self.assertEqual(self.post("/api/market/holds/release", {"seller": "ctv1"})["released"], 1)
+        self.assertEqual(self.get("/api/market/holds")[0]["state"], "released")
+        self.assertEqual(self.get("/api/revenue?source=market")["lifetime_profit"], 14_000)  # only the order still paid
+        self.assertEqual(next(row for row in self.get("/api/market/listings") if row["id"] == listing["id"])["seller_sold"], 2)
 
         self.login("fixture", "fixture-password")
         wallets = self.get("/api/wallets")
-        self.assertEqual([(row["state"], row["amount"]) for row in wallets["holds"]], [("refunded", 15_500)])
+        self.assertEqual([(row["state"], row["amount"]) for row in wallets["holds"]], [("refunded", 15_500), ("released", 15_500)])
         self.assertEqual(wallets["hold"], {"percent": 50, "days": 7})
         self.post("/api/wallets/trusted/ctv1", {"trusted": True})
         self.post("/api/wallets/trusted/nobody", {"trusted": True}, expected=404)

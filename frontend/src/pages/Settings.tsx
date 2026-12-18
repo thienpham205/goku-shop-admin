@@ -1,5 +1,5 @@
 import type { FormEvent } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
 import { post, put, useApi } from "../api";
 import { Customer, Notice, PageHeading, Panel, Pending, Table, Tabs, useNotice } from "../components/ui";
@@ -7,10 +7,6 @@ import { formValues, group, vnd } from "../format";
 import { Security } from "./Security";
 
 type Sales = {
-  topup_bonus_percent: string;
-  topup_bonus_min: string;
-  topup_bonus_until: string;
-  referral_percent: string;
   restock_notice: boolean;
   bot_username: string;
   referrers: {
@@ -22,7 +18,7 @@ type Sales = {
   }[];
 };
 
-/** Wallet top-up promotion, referral reward and new-stock alerts, which the bot reads as it goes. */
+/** New-stock alerts and the customers who invited the most; promotions live on the Products page. */
 function SalesSettings({ run }: { run: ReturnType<typeof useNotice>["run"] }) {
   const { data, error, status, reload } = useApi<Sales>("/settings/sales");
   if (!data) return <Pending error={error} status={status} />;
@@ -41,30 +37,11 @@ function SalesSettings({ run }: { run: ReturnType<typeof useNotice>["run"] }) {
   };
   return (
     <>
-      <Panel title="Khuyến mãi và giới thiệu">
+      <Panel title="Báo hàng mới">
         <form className="config-form" onSubmit={save} key={JSON.stringify(data)}>
-          <label>
-            Tặng thêm khi nạp ví (%){" "}
-            <input name="topup_bonus_percent" inputMode="numeric" maxLength={3} defaultValue={data.topup_bonus_percent} placeholder="0 = tắt" />
-            <small>Khách nạp từ mức tối thiểu trở lên được cộng thêm phần trăm này vào ví, ghi là Thưởng.</small>
-          </label>
-          <label>
-            Mức nạp tối thiểu (VND){" "}
-            <input name="topup_bonus_min" inputMode="numeric" maxLength={13} defaultValue={data.topup_bonus_min} placeholder="Ví dụ: 200000" />
-          </label>
-          <label>
-            Khuyến mãi đến hết ngày <input type="date" name="topup_bonus_until" defaultValue={data.topup_bonus_until} />
-            <small>Để trống để không hết hạn.</small>
-          </label>
-          <label>
-            Thưởng người giới thiệu (% đơn đầu tiên){" "}
-            <input name="referral_percent" inputMode="numeric" maxLength={3} defaultValue={data.referral_percent} placeholder="0 = tắt" />
-            <small>
-              Khách lấy link giới thiệu ở Hồ sơ trong bot
-              {data.bot_username ? ` (dạng t.me/${data.bot_username}?start=ref<ID>)` : ""}. Khi người được mời có đơn đầu tiên giao xong, người mời
-              được cộng phần trăm giá trị đơn vào ví, một lần.
-            </small>
-          </label>
+          <p className="context">
+            Khuyến mãi ví và Affiliate (thưởng người giới thiệu) đặt ở trang <Link to="/">Sản phẩm</Link>.
+          </p>
           <label className="config-checkbox">
             <input type="checkbox" name="restock_notice" defaultChecked={data.restock_notice} />{" "}
             <span>

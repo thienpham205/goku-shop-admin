@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 
 export type NoticeState = { text: string; error?: boolean } | null;
@@ -59,7 +59,7 @@ export function Notice({ notice }: { notice: NoticeState }) {
 export const Status = ({ text, tone = "" }: { text: string; tone?: string }) => <span className={`status ${tone}`}>{text}</span>;
 
 /** A table that turns into labelled cards on narrow screens (the cell labels are drawn by the stylesheet). */
-export function Table({ columns, rows, empty, kind }: { columns: string[]; rows: ReactNode[][]; empty: string; kind: string }) {
+export function Table({ columns, rows, empty, kind }: { columns: ReactNode[]; rows: ReactNode[][]; empty: string; kind: string }) {
   if (!rows.length) {
     return (
       <div className="empty-state">
@@ -84,7 +84,7 @@ export function Table({ columns, rows, empty, kind }: { columns: string[]; rows:
           {rows.map((cells, row) => (
             <tr key={row} role="row">
               {cells.map((cell, index) => (
-                <td key={index} role="cell">
+                <td key={index} role="cell" className={typeof cell === "number" ? "number" : undefined}>
                   <span className="cell-label" aria-hidden="true">
                     {columns[index]}
                   </span>
@@ -185,4 +185,65 @@ export function Customer({ customer }: { customer: { buyer: number; name: string
       {sub && <small>{sub}</small>}
     </>
   );
+}
+
+type Question = { title: string; message: ReactNode; input?: string; confirm: string; resolve: (answer: string | null) => void };
+let showQuestion: ((question: Question) => void) | null = null;
+
+/** The app's styled confirm() and prompt(): resolves with the typed text ("" without an input), or null when cancelled. */
+export function ask(message: ReactNode, { title = "Xác nhận", input, confirm = "Đồng ý" }: { title?: string; input?: string; confirm?: string } = {}) {
+  return new Promise<string | null>((resolve) => {
+    if (showQuestion) showQuestion({ title, message, input, confirm, resolve });
+    else resolve(null);
+  });
+}
+
+/** Shows what ask() asks; mounted once at the app root. */
+export function AskHost() {
+  const [question, setQuestion] = useState<Question | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    showQuestion = setQuestion;
+    return () => {
+      showQuestion = null;
+    };
+  }, []);
+  useEffect(() => {
+    if (question && !dialog.current?.open) dialog.current?.showModal();
+  }, [question]);
+  if (!question) return null;
+  const answer = (value: string | null) => {
+    setQuestion(null);
+    question.resolve(value);
+  };
+  return (
+    <dialog ref={dialog} className="dialog" aria-labelledby="ask-title" aria-describedby="ask-message" onClose={() => answer(null)}>
+      <form
+        className="config-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          answer(question.input === undefined ? "" : String(new FormData(event.currentTarget).get("answer") ?? ""));
+        }}
+      >
+        <h2 id="ask-title">{question.title}</h2>
+        <div id="ask-message">{question.message}</div>
+        {question.input !== undefined && <input name="answer" aria-labelledby="ask-message" defaultValue={question.input} autoFocus />}
+        <div className="dialog-actions">
+          <button type="button" className="secondary" onClick={() => answer(null)}>
+            Hủy
+          </button>
+          <button autoFocus={question.input === undefined}>{question.confirm}</button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
+
+/** Opens itself as a modal and closes through the browser's own Esc and the buttons. */
+export function useModal() {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (!dialog.current?.open) dialog.current?.showModal();
+  }, []);
+  return dialog;
 }

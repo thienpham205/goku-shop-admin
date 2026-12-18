@@ -29,6 +29,17 @@ class TenantBot:
         return self.directory / ".polling-ready"
 
 
+@dataclass(frozen=True)
+class GlobalBot(TenantBot):
+    """A shop's second bot, selling in USDT from the shop of its Vietnam bot: that bot's .env and database."""
+    shop_env: Path
+    shop_db: Path
+
+    @property
+    def database(self):
+        return self.shop_db
+
+
 class TenantBots:
     def __init__(self, root, *, primary_bot_id=""):
         self.root = root.resolve()
@@ -55,6 +66,17 @@ class TenantBots:
             """)
             # Two-step sign-in secrets of any account, the operator's included.
             db.execute("CREATE TABLE IF NOT EXISTS totp (username TEXT PRIMARY KEY, secret TEXT NOT NULL)")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS global_bots (
+                    owner TEXT PRIMARY KEY,
+                    bot_id TEXT NOT NULL UNIQUE,
+                    username TEXT NOT NULL,
+                    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+                    status TEXT NOT NULL DEFAULT 'starting',
+                    shop_env TEXT NOT NULL,
+                    shop_db TEXT NOT NULL
+                )
+            """)
 
     def connect(self):
         return sqlite3.connect(self.root / "tenants.sqlite3", timeout=5)
@@ -111,6 +133,61 @@ class TenantBots:
                     directory.rmdir()
                 raise
 
+    def global_bot(self, owner):
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT * FROM global_bots WHERE owner=?", (owner,)).fetchone()
+        return self.global_from_row(row) if row else None
+
+    def global_bots(self):
+        with closing(self.connect()) as db:
+            return [self.global_from_row(row) for row in db.execute("SELECT * FROM global_bots")]
+
+    def global_from_row(self, row):
+        owner, bot_id, username, enabled, status, shop_env, shop_db = row
+        return GlobalBot(owner, bot_id, username, bool(enabled), status, self.root / ('bot-' + bot_id),
+                         Path(shop_env), Path(shop_db))
+
+    def attach_global(self, owner, token, shop_env, shop_db):
+        """Give the owner's shop a Global bot: its own folder holds only the token and the region."""
+        token = token.strip()
+        match = BOT_TOKEN.fullmatch(token) if len(token) <= 128 else None
+        if not match:
+            raise BotConfigurationError("Nhập token hợp lệ từ BotFather.")
+        with closing(self.connect()) as db:
+            taken = db.execute("SELECT 1 FROM tenants WHERE bot_id=? UNION ALL SELECT 1 FROM global_bots WHERE bot_id=?",
+                               (match[1], match[1])).fetchone()
+        shop_bot = BOT_DATABASE.fullmatch(Path(shop_db).name)
+        if taken or match[1] in {self.primary_bot_id, shop_bot and shop_bot[1]}:
+            raise BotConfigurationError("Bot này đã được kết nối với một cửa hàng.")
+        if self.global_bot(owner) is not None:
+            raise BotConfigurationError("Cửa hàng này đã có bot Global.")
+        bot_id, username, webhook = telegram_identity(token)
+        if webhook:
+            raise BotConfigurationError("Bot đang dùng webhook. Tắt webhook cũ trước khi kết nối.")
+        directory = self.root / ('bot-' + bot_id)
+        with closing(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                db.execute("INSERT INTO global_bots (owner, bot_id, username, enabled, shop_env, shop_db) VALUES (?, ?, ?, 1, ?, ?)",
+                           (owner, bot_id, username, str(shop_env), str(shop_db)))
+                directory.mkdir(mode=0o700)
+                fd = os.open(directory / ".env", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as config:
+                    config.write(f"BOT_TOKEN={token}\nBOT_REGION=global\n")
+                db.commit()
+            except sqlite3.IntegrityError:
+                raise BotConfigurationError("Bot hoặc cửa hàng này đã có bot Global.") from None
+            except Exception:
+                (directory / ".env").unlink(missing_ok=True)
+                if directory.exists():
+                    directory.rmdir()
+                raise
+
+    def set_global_enabled(self, owner, enabled):
+        with closing(self.connect()) as db, db:
+            db.execute("UPDATE global_bots SET enabled=?, status=? WHERE owner=? AND enabled<>?",
+                       (enabled, "starting" if enabled else "stopping", owner, enabled))
+
     def account(self, username):
         with closing(self.connect()) as db:
             return db.execute("SELECT verifier, locked FROM accounts WHERE username=?", (username,)).fetchone()
@@ -158,8 +235,9 @@ class TenantBots:
 
     def set_status(self, tenant, status):
         if tenant.status != status:
+            table = "global_bots" if isinstance(tenant, GlobalBot) else "tenants"
             with closing(self.connect()) as db, db:
-                db.execute("UPDATE tenants SET status=? WHERE owner=? AND enabled=?", (status, tenant.owner, tenant.enabled))
+                db.execute(f"UPDATE {table} SET status=? WHERE owner=? AND enabled=?", (status, tenant.owner, tenant.enabled))
 
 
 def registry_from_config(values):

@@ -9,7 +9,8 @@ from urllib.request import build_opener
 from fastapi import HTTPException
 
 from app.bot.navigation import BRAND_KEYS, BRANDS, product_brand
-from app.services.payments.sepay_orders import shop_price
+from app.services.payments.sepay_orders import promotions, shop_price
+from app.services.shop import HANDMADE
 from app.services.supplier import OWN_PREFIX, NoRedirect, SupplierProduct, sale_cost, source_ref
 
 MAX_PRICE = 1_000_000_000
@@ -47,8 +48,9 @@ def marks(values):
 def own_products(store):
     """The shop's own stock as the bot lists it, with the stored rows by product id."""
     rows = store.products(include_hidden=True, limit=-1)
-    products = [SupplierProduct(OWN_PREFIX + row["sku"], row["name"], row["kind"], str(row["price"]), "VND",
-                                None if row["kind"] == "slot" else row["stock"], "") for row in rows]
+    # the same groups and stock the bot gives them: a hand-delivered kind has no inventory to count
+    products = [SupplierProduct(OWN_PREFIX + row["sku"], row["name"], "slot" if row["kind"] == "slot" else "account",
+                                str(row["price"]), "VND", None if row["kind"] in HANDMADE else row["stock"], "") for row in rows]
     return products, {OWN_PREFIX + row["sku"]: row for row in rows}
 
 
@@ -74,7 +76,8 @@ def product_json(product, offer, own, orders, listing=None):
             "listing": listing["id"] if listing else None,
             "price": shop_price(product, offer), "price_label": product.price_label(), "source_price": sale_cost(product),
             "sale_price": offer["sale_price"] if offer else None, "ctv_price": offer["ctv_price"] if offer else None,
-            "kind": product.group, "remaining": stock_json(orders.remaining(product, offer)),
+            "usdt_price": offer["usdt_price"] if offer else None, "promotions": promotions(offer),
+            "kind": row["kind"] if row else product.group, "remaining": stock_json(orders.remaining(product, offer)),
             "stock": stock_json(product.stock), "hidden": is_hidden(product, offer, own),
             "featured": bool(offer and offer["featured"])}
 
@@ -92,6 +95,28 @@ def parse_price(value, *, optional=False):
     if not re.fullmatch(r"[0-9]{1,10}", value) or not 1_000 <= int(value) <= MAX_PRICE:
         raise ValueError("Giá cần là số nguyên từ 1.000 đến 1.000.000.000 VND.")
     return int(value)
+
+
+def money_label(amount, currency="vnd"):
+    """An amount as its buyer paid it: VND, or USDT cents from a Global bot."""
+    return f"{amount / 100:,.2f} USDT" if currency == "usdt" else vnd(amount)
+
+
+def parse_usdt(value):
+    """An optional Global bot price typed in USDT, like 2.5 or 2,50; returned in cents."""
+    value = (value or "").strip().replace(",", ".")
+    if not value:
+        return None
+    if not re.fullmatch(r"[0-9]{1,7}(?:\.[0-9]{1,2})?", value) or not 1 <= round(float(value) * 100) <= 100_000_000:
+        raise ValueError("Giá USDT cần từ 0.01 đến 1.000.000, tối đa 2 chữ số thập phân.")
+    whole, _, cents = value.partition(".")
+    return int(whole) * 100 + int(cents.ljust(2, "0"))
+
+
+def check_usdt_floor(cents, rate, minimum):
+    """A Global price of a market listing, at the shop's rate, may not go under the seller's minimum."""
+    if cents is not None and rate and cents * rate // 100 < minimum:
+        raise ValueError(f"Giá USDT quy ra {vnd(cents * rate // 100)} thấp hơn giá tối thiểu treo {vnd(minimum)}.")
 
 
 def parse_name(value):

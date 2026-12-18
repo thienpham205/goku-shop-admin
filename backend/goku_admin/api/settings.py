@@ -26,11 +26,13 @@ class Switches(BaseModel):
 
 
 class Sales(BaseModel):
-    topup_bonus_percent: str = Field("", max_length=3)
-    topup_bonus_min: str = Field("", max_length=20)
-    topup_bonus_until: str = Field("", max_length=10)
-    referral_percent: str = Field("", max_length=3)
-    restock_notice: bool = False
+    """Fields left out keep their saved value, so each dialog saves only its own."""
+    topup_bonus_percent: str | None = Field(None, max_length=3)
+    topup_bonus_min: str | None = Field(None, max_length=20)
+    topup_bonus_until: str | None = Field(None, max_length=10)
+    referral_percent: str | None = Field(None, max_length=3)
+    referral_amount: str | None = Field(None, max_length=20)
+    restock_notice: bool | None = None
 
 
 class PasswordChange(BaseModel):
@@ -79,7 +81,8 @@ def sales(work: Workspace = Depends(shop)):
     until = int(values.get("topup_bonus_until") or 0)
     return {"topup_bonus_percent": values.get("topup_bonus_percent", ""), "topup_bonus_min": values.get("topup_bonus_min", ""),
             "topup_bonus_until": datetime.fromtimestamp(until, VN_TIME).strftime("%Y-%m-%d") if until else "",
-            "referral_percent": values.get("referral_percent", ""), "restock_notice": values.get("restock_notice") == "1",
+            "referral_percent": values.get("referral_percent", ""), "referral_amount": values.get("referral_amount", ""),
+            "restock_notice": values.get("restock_notice") == "1",
             "bot_username": work.workspace_name()[1], "referrers": [
                 {"buyer": row["buyer"], "name": row["display_name"], "username": row["username"], "invited": row["invited"],
                  "earned": row["earned"]} for row in referrers]}
@@ -87,25 +90,31 @@ def sales(work: Workspace = Depends(shop)):
 
 @router.put("/settings/sales")
 def save_sales(body: Sales, work: Workspace = Depends(shop)):
-    percents = {}
+    changes = {}
     for key in ("topup_bonus_percent", "referral_percent"):
-        value = getattr(body, key).strip() or "0"
-        if not re.fullmatch(r"[0-9]{1,2}|100", value):
-            fail(400, "Phần trăm cần là số nguyên từ 0 đến 100.")
-        percents[key] = int(value)
-    minimum = body.topup_bonus_min.strip().replace(".", "") or "0"
-    if not re.fullmatch(r"[0-9]{1,10}", minimum):
-        fail(400, "Mức nạp tối thiểu cần là số tiền VND.")
-    until = 0
-    if body.topup_bonus_until.strip():
-        try:
-            day = datetime.strptime(body.topup_bonus_until.strip(), "%Y-%m-%d").replace(tzinfo=VN_TIME)
-        except ValueError:
-            fail(400, "Ngày hết hạn khuyến mãi chưa đúng.")
-        until = int(day.timestamp()) + 86_399  # through the end of that day
+        if (value := getattr(body, key)) is not None:
+            value = value.strip() or "0"
+            if not re.fullmatch(r"[0-9]{1,2}|100", value):
+                fail(400, "Phần trăm cần là số nguyên từ 0 đến 100.")
+            changes[key] = int(value)
+    for key in ("topup_bonus_min", "referral_amount"):
+        if (value := getattr(body, key)) is not None:
+            value = value.strip().replace(".", "") or "0"
+            if not re.fullmatch(r"[0-9]{1,10}", value):
+                fail(400, "Số tiền cần là số VND.")
+            changes[key] = int(value)
+    if body.topup_bonus_until is not None:
+        changes["topup_bonus_until"] = 0
+        if body.topup_bonus_until.strip():
+            try:
+                day = datetime.strptime(body.topup_bonus_until.strip(), "%Y-%m-%d").replace(tzinfo=VN_TIME)
+            except ValueError:
+                fail(400, "Ngày hết hạn khuyến mãi chưa đúng.")
+            changes["topup_bonus_until"] = int(day.timestamp()) + 86_399  # through the end of that day
+    if body.restock_notice is not None:
+        changes["restock_notice"] = int(body.restock_notice)
     with work.store() as store:
-        store.save_settings({**percents, "topup_bonus_min": int(minimum), "topup_bonus_until": until,
-                             "restock_notice": int(body.restock_notice)})
+        store.save_settings(changes)
     return {}
 
 

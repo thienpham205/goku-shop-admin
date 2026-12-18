@@ -29,6 +29,17 @@ export function usdt(amount: number | null | undefined, rate: number | null | un
   );
 }
 
+/** USDT cents, as the Global bot shows them: 250 → "2.50 USDT". */
+export function cents(amount: number) {
+  return (amount / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " USDT";
+}
+
+/** What the Global bot charges: the shop's own USDT price, else the VND price at the rate rounded up to the cent. */
+export function botUsdt(price: number | null, rate: number | null | undefined, own?: number | null) {
+  if (own) return cents(own);
+  return price === null || !rate ? "—" : cents(Math.ceil((price * 100) / rate));
+}
+
 /** Lowercase words without Vietnamese accents, as the backend's search_text: "Gói GPT" → "goi gpt". */
 export function searchText(value: string) {
   const plain = value.toLowerCase().normalize("NFKD").replace(/đ/g, "d").replace(/[̀-ͯ]/g, "");

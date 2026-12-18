@@ -8,7 +8,8 @@ from pydantic import BaseModel, Field
 
 import re
 
-from app.services.market import LEDGER_KINDS, SOURCE
+from app.bot.navigation import BRAND_KEYS, BRANDS, product_brand
+from app.services.market import LEDGER_KINDS, SOURCE, provider_kind, unit_price
 from app.services.payments.binance import ADDRESS, PAY_ID, BinanceError
 from app.services.supplier import CatalogError, fetch_balance
 
@@ -17,6 +18,7 @@ from ..deposit_check import check_deposit
 from .common import REVENUE_STATES, fail, marks, parse_price
 from .context import Workspace, operator
 from .market import TXID, deposit_json, withdrawal_json
+from .products import Visibility
 
 router = APIRouter()
 BOT_STATES = {"starting": ("Đang khởi động", "progress"), "running": ("Đang chạy", "success"),
@@ -77,6 +79,10 @@ class Trust(BaseModel):
 class SourceKey(BaseModel):
     key: str = Field("", max_length=200)
     forget: bool = False
+
+
+class SourcePrice(BaseModel):
+    price: str = Field("", max_length=20)  # empty sells at the source price
 
 
 class Payout(BaseModel):
@@ -182,13 +188,16 @@ def run(username: str, body: Running, work: Workspace = Depends(operator)):
 
 @router.post("/users/{username}/wallet")
 def wallet(username: str, body: WalletChange, work: Workspace = Depends(operator)):
-    """Record money the operator paid out of the account's market wallet; money comes in only as approved USDT deposits."""
+    """Credit a market wallet by hand (a deposit that missed its check) or record money the operator paid out of it."""
     entry_or_404(work, username)
-    if body.action != "withdrawal":
-        fail(400, "Ví chợ chỉ nhận tiền nạp qua BEP20 hoặc Binance ID ở trang Ví chợ.")
+    if body.action not in ("deposit", "withdrawal"):
+        fail(400, "Thao tác ví chợ không hợp lệ.")
+    note = body.note.strip()[:200]
+    if body.action == "deposit" and not note:
+        fail(400, "Ghi lý do cộng tiền, ví dụ TxID của lần nạp quá hạn.")
     with work.market() as market:
         try:
-            market.adjust(username, -parse_price(body.amount), body.note.strip()[:200])
+            market.adjust(username, parse_price(body.amount) * (1 if body.action == "deposit" else -1), note)
         except ValueError as error:
             fail(400, str(error))
         return {"balance": market.balance(username)}
@@ -206,9 +215,25 @@ def wallets(work: Workspace = Depends(operator)):
                 "deposits": [deposit_json(row) for row in market.deposits()],
                 "withdrawals": [withdrawal_json(row) for row in market.withdrawals()], "balances": balances,
                 "hold": market.hold_settings(), "holds": [
-                    {"reference": row["reference"], "seller": row["seller"], "amount": row["amount"], "release_at": row["release_at"],
+                    {"reference": row["reference"], "seller": row["seller"], "amount": row["amount"] - (row["paid"] if row["state"] == "held" else 0), "release_at": row["release_at"],
                      "state": row["state"], "name": row["name"] or "", "reseller": row["reseller"] or "", "code": row["code"] or ""}
                     for row in market.holds()]}
+
+
+def source_items(market, kind=None):
+    """What one source (None: the main one) has on the market, with its price there and the admin's own."""
+    found, resellers = market.source_products(), {}
+    for resale in market.db.execute("SELECT listing_id, reseller, bot FROM resales ORDER BY created"):
+        resellers.setdefault(resale["listing_id"], []).append({"account": resale["reseller"], "bot": resale["bot"]})
+    return [{"id": row["id"], "sku": row["sku"], "name": row["name"], "price": row["price"], "own_price": row["own_price"],
+             "hidden": bool(row["hidden"]),
+             # the brand the market page files it under
+             "brand": row["category"] if row["category"] in BRAND_KEYS else BRANDS[product_brand(row["name"])],
+             "source_price": unit_price(found[row["sku"]]) if row["sku"] in found else None,
+             # an unlimited source stock is infinite, which JSON cannot carry
+             "stock": min(found[row["sku"]].stock, 999_999) if row["sku"] in found else 0,
+             "resellers": resellers.get(row["id"], [])}
+            for row in market.listings() if row["database"] == SOURCE and provider_kind(row["sku"]) == kind]
 
 
 @router.get("/wallets/source")
@@ -217,7 +242,7 @@ def source(work: Workspace = Depends(operator)):
     with work.market() as market:
         settings = market.source_settings()
         fetched, products = market.source.load()
-        listed = market.db.execute("SELECT count(*) FROM listings WHERE database=?", (SOURCE,)).fetchone()[0]
+        items = source_items(market)
         earned = market.balance(settings["seller"]) if settings["seller"] else 0
     balance, error = None, ""
     if settings["key"]:
@@ -226,8 +251,31 @@ def source(work: Workspace = Depends(operator)):
         except CatalogError as problem:
             error = str(problem)
     return {"key": bool(settings["key"]), "seller": settings["seller"], "synced": settings["synced"] or None,
-            "fetched": fetched, "products": len(products or ()), "listed": listed, "balance": balance, "error": error,
-            "earned": earned}
+            "fetched": fetched, "products": len(products or ()), "listed": len(items), "balance": balance, "error": error,
+            "earned": earned, "items": items}
+
+
+@router.put("/wallets/source/{listing_id}/price")
+def source_price(listing_id: int, body: SourcePrice, work: Workspace = Depends(operator)):
+    """The market price shops pay for a source product; the admin keeps what it adds over the source price."""
+    try:
+        price = parse_price(body.price, optional=True)
+    except ValueError as error:
+        fail(400, str(error))
+    with work.market() as market:
+        sold = market.set_source_price(listing_id, price)
+    if sold is None:
+        fail(404, "Không tìm thấy sản phẩm nguồn.")
+    return {"price": sold}
+
+
+@router.put("/wallets/source/{listing_id}/visibility")
+def source_visibility(listing_id: int, body: Visibility, work: Workspace = Depends(operator)):
+    """Take a source product off the market and out of every seller's bot, or bring it back as they had it."""
+    with work.market() as market:
+        if not market.hide_source(listing_id, body.hidden):
+            fail(404, "Không tìm thấy sản phẩm nguồn.")
+    return {}
 
 
 @router.put("/wallets/source")

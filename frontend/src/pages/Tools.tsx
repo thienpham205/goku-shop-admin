@@ -108,6 +108,7 @@ function Refunds() {
       order: string;
       title: string;
       amount: number;
+      label: string;
       customer: {
         buyer: number;
         name: string;
@@ -155,7 +156,7 @@ function Refunds() {
             <small>{row.title}</small>
           </>,
           <Customer customer={row.customer} />,
-          <strong className="number">{vnd(row.amount)}</strong>,
+          <strong className="number">{row.label}</strong>,
         ])}
       />
     </Panel>
