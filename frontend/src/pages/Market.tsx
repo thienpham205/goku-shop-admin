@@ -29,9 +29,9 @@ type Listing = {
 };
 
 const KindTag = ({ listing }: { listing: Listing }) =>
-  listing.kind === "slot" ? <span className="tag source-own">SLOT</span> : listing.manual ? <span className="tag source-own">Tài khoản không có sẵn</span> : null;
+  listing.kind === "slot" ? <span className="tag source-own">SLOT</span> : listing.kind === "manual" ? <span className="tag source-own">Tài khoản không có sẵn</span> : null;
 /** What is left to sell: a listing handed over by hand has no stock count. */
-const left = (listing: Listing) => (listing.manual ? "Giao tay" : stock(listing.stock));
+const left = (listing: Listing) => (listing.manual || listing.kind === "manual" ? "Giao tay" : stock(listing.stock));
 
 const TABS: [string, string][] = [
   ["", "Sản phẩm trên chợ"],
@@ -671,7 +671,7 @@ function ResaleDialog({ listing, close }: { listing: Resale; close: (saved: bool
           />
         </div>
         <Details
-          items={[["Loại sản phẩm", listing.kind === "slot" ? "Slot (khách để lại email, người bán xử lý tay)" : listing.manual ? "Tài khoản không có sẵn (người bán giao tay)" : "Tài khoản cấp sẵn"]]}
+          items={[["Loại sản phẩm", listing.kind === "slot" ? "Slot (khách để lại email, người bán xử lý tay)" : listing.kind === "manual" ? "Tài khoản không có sẵn (người bán giao tay)" : "Tài khoản cấp sẵn"]]}
         />
         <small>Loại sản phẩm theo người bán, không đổi được cho gói lấy từ chợ. Để trống hướng dẫn để bot gửi hướng dẫn của người bán.</small>
         <div className="dialog-actions">

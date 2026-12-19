@@ -43,7 +43,7 @@ CONFIG_TABS = {
     )),
     # Shown on the Settings page; the bot sends these to the admin IDs in Telegram.
     "notifications": ("Thông báo cho quản trị viên", (
-        ("NOTIFY_ORDERS", "Tất cả đơn hàng", "checkbox", 1),
+        ("NOTIFY_ORDERS", "Đơn cần shop xử lý", "checkbox", 1),
         ("NOTIFY_WARRANTY", "Đơn bảo hành", "checkbox", 1),
         ("NOTIFY_SOLDOUT", "Sản phẩm hết hàng", "checkbox", 1),
     )),

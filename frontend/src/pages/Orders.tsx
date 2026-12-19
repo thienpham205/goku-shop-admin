@@ -17,6 +17,8 @@ type Order = {
   amount: number | null;
   /** A wallet deposit, or the admin's change of a wallet: listed with the orders but nothing to deliver. */
   entry?: boolean;
+  /** Its product is sold as "Tài khoản không có sẵn". */
+  manual: boolean;
   customer: CustomerData;
   state: string;
   state_label: string;
@@ -95,6 +97,7 @@ function OrderList({ view }: { view: string }) {
     counts: Counts;
     customer: { buyer: number; name: string; known: boolean } | null;
   }>("/orders" + path);
+  const { notice, run } = useNotice();
   const unfinished = useSession().session.attention.orders;
   useEffect(reload, [unfinished, reload]); // an order came in or was finished: show it without a page change
   if (!data) return <Pending error={error} status={status} />;
@@ -148,6 +151,11 @@ function OrderList({ view }: { view: string }) {
       )}
     </form>
   );
+  const cancel = async (order: Order) => {
+    const effect = order.paid ? `Khách được hoàn ${order.paid_label} vào ví bot và nhận thông báo.` : "Đơn chưa nhận tiền sẽ chuyển sang Đã hết hạn.";
+    if ((await ask(`Hủy đơn ${order.code} (${order.title})? ${effect}`, { title: "Hủy đơn", confirm: "Hủy đơn" })) === null) return;
+    run(() => post(`/orders/${order.code}/cancel`), "Đã gửi yêu cầu hủy. Bot hoàn tiền cho khách trong vài giây.", reload);
+  };
   const actions = (order: Order) => (
     <div className="order-delivery">
       {order.state === "manual" && (
@@ -159,9 +167,9 @@ function OrderList({ view }: { view: string }) {
         Xem chi tiết
       </Link>
       {order.cancellable && !order.cancel_requested && (
-        <Link className="outline-button" to={`/orders/${order.code}#cancel`}>
-          Hủy
-        </Link>
+        <button type="button" className="outline-button" onClick={() => cancel(order)}>
+          Hủy đơn
+        </button>
       )}
     </div>
   );
@@ -180,6 +188,7 @@ function OrderList({ view }: { view: string }) {
     ),
     <>
       {order.title}
+      {order.manual && <span className="tag source-own">Tài khoản không có sẵn</span>}
       <Inputs lines={order.inputs} />
       {order.seller && <small>Hàng chợ · Seller: {sellerLabel(order.seller)}</small>}
     </>,
@@ -216,6 +225,7 @@ function OrderList({ view }: { view: string }) {
     <>
       <Heading />
       <OrderTabs active={filters.view} counts={data.counts} />
+      <Notice notice={notice} />
       {data.customer && (
         <section className="panel customer-scope">
           <p>
@@ -391,6 +401,7 @@ export function OrderDetail() {
               "Sản phẩm",
               <>
                 {data.title}
+                {data.manual && <span className="tag source-own">Tài khoản không có sẵn</span>}
                 <Inputs lines={data.inputs} />
               </>,
             ],
@@ -454,6 +465,12 @@ export function OrderDetail() {
               <button onClick={() => run(() => post(`/orders/${code}/cancel`), "Đã gửi yêu cầu hủy.", reload)}>Hủy đơn này</button>
             </>
           )}
+        </section>
+      )}
+      {data.state === "supplier_pending" && !data.cancellable && (
+        <section className="panel">
+          <h2>Hủy đơn</h2>
+          <p>Nguồn hàng đã nhận đơn này và API của nguồn không có lệnh hủy, nên chưa hủy tự động được. Nếu nguồn tự hủy, bot hoàn tiền cho khách ngay.</p>
         </section>
       )}
       <section className="panel">

@@ -15,7 +15,7 @@ from .context import Workspace, shop
 
 router = APIRouter()
 NOTIFY_HELP = {
-    "NOTIFY_ORDERS": "Thông báo đơn hàng thanh toán thành công, đơn cần đối soát và khách nạp ví.",
+    "NOTIFY_ORDERS": "Thông báo đơn slot, đơn giao tay và đơn cần đối soát. Khách mua hàng giao ngay hoặc nạp ví thì không báo.",
     "NOTIFY_WARRANTY": "Thông báo yêu cầu bảo hành mới của khách.",
     "NOTIFY_SOLDOUT": "Thông báo khi kho hàng tự nhập của bạn hết hàng sau khi bán.",
 }

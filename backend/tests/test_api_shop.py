@@ -473,6 +473,36 @@ class ShopApiTests(ShopTestCase):
         self.assertEqual(sorted((item["content"], item["hand"]) for item in items), [("a1|new", True), ("a3|p3", False)])
         self.assertEqual(next(row for row in self.get("/api/products")["products"] if row["ref"] == reference)["remaining"], 1)
 
+    def test_a_shop_cancels_an_order_its_market_seller_has_not_handed_over(self):
+        seller = ShopStore(self.root / "seller.sqlite3")
+        self.addCleanup(seller.close)
+        seller.upsert_product("yt", "YouTube 1 năm", 30_000)
+        seller.set_kind("yt", "manual")
+        market = Market(self.registry.root / "market.sqlite3")
+        self.addCleanup(market.close)
+        market.put("ctv1", "SellerBot", self.root / "seller.sqlite3", seller.product("yt"), 30_000, 35_000)
+        listing = market.listings()[0]["id"]
+        market.resell(listing, "owner", "ExampleShopBot")
+        market.adjust("owner", 100_000, "seed")
+        self.assertEqual([row["kind"] for row in self.get("/api/products")["products"] if row["source"] == "market"], ["manual"])
+        product_id = MARKET_PREFIX + str(listing)
+        for code in ("TMS0000000000C1", "TMS0000000000C2"):  # the second was bought at a source: no trade waits for a seller
+            with self.orders.db:
+                self.orders.db.execute("""INSERT INTO bank_orders (code, buyer, product_id, title, amount, cost, created, state, checked_after)
+                                          VALUES (?, 200, ?, 'YouTube 1 năm', 40000, 30000, 1, 'supplier_pending', 9999999999)""", (code, product_id))
+        job = {"code": "TMS0000000000C1", "quantity": 1, "product_id": product_id}
+        self.assertIs(market.deliver("owner", job), WAITING)
+        self.assertEqual({row["code"]: (row["manual"], row["cancellable"]) for row in self.get("/api/orders")["rows"]},
+                         {"TMS0000000000C1": (True, True), "TMS0000000000C2": (True, False)})
+        self.post("/api/orders/TMS0000000000C2/cancel", expected=409)
+        self.assertEqual(market.balance("owner"), 70_000)
+        self.post("/api/orders/TMS0000000000C1/cancel")
+        self.post("/api/orders/TMS0000000000C1/cancel", expected=409)
+        self.assertEqual((market.balance("owner"), market.waiting("ctv1")), (100_000, []))
+        self.assertIsNone(market.deliver("owner", job))  # the bot refunds its customer on this answer
+        self.assertEqual(self.orders.get("TMS0000000000C1", 200)["checked_after"], 0)  # and asks for it right away
+        self.assertFalse(self.get("/api/orders/TMS0000000000C1")["cancellable"])
+
     def test_slot_products_ctv_prices_and_sales_settings(self):
         reference = self.post("/api/products", {"name": "YouTube slot 1 năm", "price": "50000", "kind": "slot"})["ref"]
         sku = self.store.products(include_hidden=True, limit=-1)[0]["sku"]

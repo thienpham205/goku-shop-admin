@@ -102,6 +102,25 @@ def entry_json(row):
                               "paid_label": money_label(paid, row["entry_currency"]) if paid else ""}
 
 
+def market_facts(work, db, rows):
+    """What the orders alone do not tell: (products among rows sold as "Tài khoản không có sẵn", {code: seller} of the
+    orders another seller still has to hand over, which can still be cancelled)."""
+    manual = {OWN_PREFIX + row[0] for row in db.execute("SELECT sku FROM products WHERE kind='manual'")}
+    with work.market() as market:
+        for product_id in {row["product_id"] for row in rows if row["product_id"].startswith(MARKET_PREFIX)}:
+            number = product_id.removeprefix(MARKET_PREFIX)
+            listing = market.listing(int(number)) if number.isdigit() else None
+            if listing and market.supply(listing)[0] == "manual":
+                manual.add(product_id)
+        return manual, market.ordered(work.account.username)
+
+
+def with_market(result, row, facts):
+    manual, waiting = facts
+    return result | {"manual": row["product_id"] in manual,
+                     "cancellable": result["cancellable"] or (row["state"] == "supplier_pending" and row["code"] in waiting)}
+
+
 def tab_counts(db):
     waiting = db.execute(f"SELECT count(*) FROM bank_orders WHERE state IN ({marks(ATTENTION_STATES)})",
                          ATTENTION_STATES).fetchone()[0]
@@ -158,7 +177,8 @@ def orders(work: Workspace = Depends(shop), view: str = "", q: str = "", state: 
         if CUSTOMER_ID.fullmatch(buyer):
             found = db.execute("SELECT display_name FROM bot_customers WHERE user_id=?", (int(buyer),)).fetchone()
             customer = {"buyer": int(buyer), "name": found["display_name"] if found else "", "known": found is not None}
-        return {"rows": [entry_json(row) | {"seller": sellers.get(row["product_id"], "")} for row in rows], "more": more, "total": total, "fulfilled": done,
+        facts = market_facts(work, db, rows)
+        return {"rows": [with_market(entry_json(row), row, facts) | {"seller": sellers.get(row["product_id"], "")} for row in rows], "more": more, "total": total, "fulfilled": done,
                 "review": review, "states": states, "counts": tab_counts(db), "customer": customer}
 
 
@@ -214,7 +234,8 @@ def order_or_404(db, code):
 def order(code: str, work: Workspace = Depends(shop)):
     with work.store() as store:
         row = order_or_404(store.db, code)
-    return order_json(row) | {"transaction_id": row["transaction_id"] or "", "provider_code": row["provider_code"] or "",
+        facts = market_facts(work, store.db, [row])
+    return with_market(order_json(row), row, facts) | {"transaction_id": row["transaction_id"] or "", "provider_code": row["provider_code"] or "",
                               "delivery": row["delivery"] if row["state"] == "fulfilled" else "",
                               "notified": bool(row["notified"])}
 
@@ -223,8 +244,16 @@ def order(code: str, work: Workspace = Depends(shop)):
 def cancel(code: str, work: Workspace = Depends(shop)):
     with work.store() as store:
         order_or_404(store.db, code)
-        if not BankOrders(store).request_cancel(code):
-            fail(409, "Đơn này không còn hủy được: đơn đã giao, đang giao hoặc đã hủy.")
+        if BankOrders(store).request_cancel(code):
+            return {}
+        # An order another seller still has to hand over: give the shop its market money back; its bot, asking about the
+        # order right away, then refunds the customer. A source's API has no way to cancel what was bought there.
+        with work.market() as market:
+            seller = market.ordered(work.account.username).get(code)
+            if not seller or not market.hand_over(seller, work.account.username, code, None):
+                fail(409, "Đơn này không còn hủy được: đơn đã giao, đang giao, đã mua ở nguồn hàng hoặc đã hủy.")
+        with store.db:
+            store.db.execute("UPDATE bank_orders SET checked_after=0 WHERE code=? AND state='supplier_pending'", (code,))
     return {}
 
 

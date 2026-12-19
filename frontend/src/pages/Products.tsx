@@ -158,7 +158,7 @@ export function Products() {
             Đang áp dụng {product.promotions.length} khuyến mãi
           </button>
         )}
-        {own && product.kind !== "account" && <span className="tag">{KINDS[product.kind]?.[0] ?? product.kind}</span>}
+        {product.kind !== "account" && KINDS[product.kind] && <span className="tag">{KINDS[product.kind][0]}</span>}
         {product.on_market && <span className="tag source-market">Đang treo chợ</span>}
         {product.hidden && <Status text="Đang ẩn" tone="attention" />}
         {product.featured && <Status text="Nổi bật" tone="success" />}

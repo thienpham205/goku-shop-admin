@@ -230,7 +230,7 @@ export function AskHost() {
         {question.input !== undefined && <input name="answer" aria-labelledby="ask-message" defaultValue={question.input} autoFocus />}
         <div className="dialog-actions">
           <button type="button" className="secondary" onClick={() => answer(null)}>
-            Hủy
+            Đóng
           </button>
           <button autoFocus={question.input === undefined}>{question.confirm}</button>
         </div>

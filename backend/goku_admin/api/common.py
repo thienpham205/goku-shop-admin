@@ -78,7 +78,7 @@ def product_json(product, offer, own, orders, listing=None):
             "price": shop_price(product, offer), "price_label": product.price_label(), "source_price": sale_cost(product),
             "sale_price": offer["sale_price"] if offer else None, "ctv_price": offer["ctv_price"] if offer else None,
             "usdt_price": offer["usdt_price"] if offer else None, "promotions": promotions(offer),
-            "kind": row["kind"] if row else product.group, "remaining": stock_json(orders.remaining(product, offer)),
+            "kind": row["kind"] if row else "manual" if product.not_ready else product.group, "remaining": stock_json(orders.remaining(product, offer)),
             "stock": stock_json(product.stock), "hidden": is_hidden(product, offer, own),
             "featured": bool(offer and offer["featured"])}
 
