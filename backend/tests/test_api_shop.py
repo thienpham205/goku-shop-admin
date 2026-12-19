@@ -660,6 +660,10 @@ class ShopApiTests(ShopTestCase):
         row = self.get("/api/market/reselling")[0]
         self.assertEqual((row["display_name"], row["name"], row["brand"], row["own"]["guide"], row["sale_price"]),
                          ("Netflix riêng tư", "Netflix chợ", "Spotify", "Hướng dẫn shop", 48_000))
+        long = {"name": "❤️\u200d🔥 " + "n" * 170, "price": "48.000", "description": "m" * 5000, "guide": "h" * 15_000}
+        self.call("PUT", f"/api/market/listings/{listing}/resell", long)  # sellers' and sources' texts are often this long
+        self.assertEqual(self.get("/api/market/reselling")[0]["own"]["description"], "m" * 5000)
+        self.call("PUT", f"/api/market/listings/{listing}/resell", long | {"guide": "h" * 20_001}, expected=400)
         self.call("PUT", f"/api/market/listings/{listing}/resell", {"price": "48.000"})  # empty fields: the seller's again
         self.assertEqual(self.get("/api/market/reselling")[0]["display_name"], "Netflix chợ")
 

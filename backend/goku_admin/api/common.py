@@ -14,7 +14,7 @@ from app.services.shop import HANDMADE
 from app.services.supplier import OWN_PREFIX, NoRedirect, SupplierProduct, sale_cost, source_ref
 
 MAX_PRICE = 1_000_000_000
-MAX_DESCRIPTION, MAX_GUIDE = 1_000, 3_000  # the guide goes out as one Telegram message (4096 characters)
+MAX_NAME, MAX_DETAILS = 200, 20_000  # room for any seller's or source's texts; only stops abuse of the shared market
 CUSTOMER_ID = re.compile(r"[1-9][0-9]{0,15}")
 PAGE_SIZE = 40
 # Orders whose money was received and not handed back to the buyer.
@@ -122,8 +122,8 @@ def check_usdt_floor(cents, rate, minimum):
 
 def parse_name(value):
     value = (value or "").strip()
-    if not 1 <= len(value) <= 120 or not value.isprintable():
-        raise ValueError("Tên sản phẩm cần từ 1 đến 120 ký tự trên một dòng.")
+    if not 1 <= len(value) <= MAX_NAME or not value.replace("\u200d", "").isprintable():  # U+200D joins emoji
+        raise ValueError(f"Tên sản phẩm cần từ 1 đến {MAX_NAME} ký tự trên một dòng.")
     return value
 
 
@@ -132,8 +132,8 @@ def parse_details(category, description, guide):
     category, description, guide = ((value or "").replace("\r\n", "\n").strip() for value in (category, description, guide))
     if category and category not in BRAND_KEYS:
         raise ValueError("Danh mục chưa hợp lệ.")
-    if len(description) > MAX_DESCRIPTION or len(guide) > MAX_GUIDE:
-        raise ValueError(f"Mô tả tối đa {MAX_DESCRIPTION} ký tự, hướng dẫn tối đa {MAX_GUIDE} ký tự.")
+    if max(len(description), len(guide)) > MAX_DETAILS:
+        raise ValueError("Mô tả và hướng dẫn tối đa 20.000 ký tự mỗi phần.")
     return category, description, guide
 
 

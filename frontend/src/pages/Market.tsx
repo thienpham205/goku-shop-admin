@@ -343,11 +343,11 @@ function ResellDialog({ listing, close }: { listing: Listing; close: (saved: boo
         <Notice notice={notice} />
         <label>
           Tên sản phẩm
-          <input name="name" maxLength={120} required={!auto} disabled={auto} defaultValue={listing.name} key={`name-${auto}`} />
+          <input name="name" maxLength={200} required={!auto} disabled={auto} defaultValue={listing.name} key={`name-${auto}`} />
         </label>
         <label>
           Mô tả sản phẩm
-          <textarea name="description" rows={4} maxLength={1000} disabled={auto} defaultValue={listing.description} key={`description-${auto}`} />
+          <textarea name="description" rows={4} disabled={auto} defaultValue={listing.description} key={`description-${auto}`} />
         </label>
         <Switch name="featured" label="Thêm vào sản phẩm nổi bật" />
         <div className="dialog-grid">
@@ -424,7 +424,7 @@ function ListingDialog({ listing, close }: { listing: MyListing; close: (saved: 
         </div>
         <label>
           Tên sản phẩm
-          <input name="name" maxLength={120} required defaultValue={own.name} />
+          <input name="name" maxLength={200} required defaultValue={own.name} />
           <small>Tên hiện trong bot của bạn và trên chợ. Nên ghi đủ: tên gói, thời hạn, bảo hành (ví dụ: ChatGPT Plus 1 tháng BH 1 tháng).</small>
         </label>
         {!!listing.resellers.length && (
@@ -650,7 +650,7 @@ function ResaleDialog({ listing, close }: { listing: Resale; close: (saved: bool
         </div>
         <label>
           Tên hiển thị
-          <input name="name" maxLength={120} required={!auto} disabled={auto} defaultValue={auto ? listing.name : listing.display_name} key={`name-${auto}`} />
+          <input name="name" maxLength={200} required={!auto} disabled={auto} defaultValue={auto ? listing.name : listing.display_name} key={`name-${auto}`} />
         </label>
         <label>
           Giá bán (VND)

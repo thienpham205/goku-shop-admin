@@ -72,7 +72,7 @@ class Resale(BaseModel):
     # auto_update: the bot follows the seller's name and description; otherwise it keeps the ones given here
     auto_update: bool = True
     name: str = Field("", max_length=1000)
-    description: str = Field("", max_length=4000)
+    description: str = ""
     trust: bool = False
 
 
@@ -88,16 +88,16 @@ class ListingChange(BaseModel):
     price: str = Field(max_length=40)
     min_price: str = Field(max_length=40)
     kind: str = Field("account", max_length=10)
-    description: str = Field("", max_length=4000)
-    guide: str = Field("", max_length=12000)
+    description: str = ""
+    guide: str = ""
 
 
 class ResaleChange(BaseModel):
     """How this shop shows a listing it resells: its own name, brand, description, guide and bot price."""
     name: str = Field("", max_length=1000)
     category: str = Field("", max_length=200)
-    description: str = Field("", max_length=4000)
-    guide: str = Field("", max_length=12000)
+    description: str = ""
+    guide: str = ""
     price: str = Field(max_length=40)
     usdt_price: str = Field("", max_length=20)
     trust: bool = False

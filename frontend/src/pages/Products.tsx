@@ -66,8 +66,6 @@ const tierLabel = (tier: Tier) =>
       : `Mua từ ${tier.min} giá ${vnd(tier.price ?? 0)}`;
 
 const PAGE = 50;
-const MAX_DESCRIPTION = 1000;
-const MAX_GUIDE = 3000;
 
 const sourceLabel = (product: Product) =>
   product.source === "own" ? "Hàng của shop" : product.source === "market" ? `Chợ · ${sellerLabel(product.bot)}` : product.brand;
@@ -374,12 +372,12 @@ export function TextInputs({ description = "", guide = "", lockDescription = fal
     <>
       <label>
         Mô tả sản phẩm{" "}
-        <textarea name="description" rows={4} maxLength={MAX_DESCRIPTION} disabled={lockDescription} defaultValue={description} placeholder="Ví dụ: Tài khoản dùng riêng, bảo hành 30 ngày" />
+        <textarea name="description" rows={4} disabled={lockDescription} defaultValue={description} placeholder="Ví dụ: Tài khoản dùng riêng, bảo hành 30 ngày" />
         <small>Hiện trong trang chi tiết sản phẩm trên bot.</small>
       </label>
       <label>
         Hướng dẫn sử dụng{" "}
-        <textarea name="guide" rows={4} maxLength={MAX_GUIDE} defaultValue={guide} placeholder="Ví dụ: Đăng nhập trên web, không đổi mật khẩu" />
+        <textarea name="guide" rows={4} defaultValue={guide} placeholder="Ví dụ: Đăng nhập trên web, không đổi mật khẩu" />
         <small>Bot gửi cho khách ngay sau tài khoản đã mua.</small>
       </label>
     </>
@@ -416,7 +414,7 @@ function ProductDialog({ product, rate, close }: { product?: Product; rate: numb
             <Notice notice={notice} />
             <label>
               Tên sản phẩm
-              <input name="name" maxLength={120} required autoFocus defaultValue={own?.name} placeholder="Ví dụ: ChatGPT Plus 1 tháng BH 1 tháng" />
+              <input name="name" maxLength={200} required autoFocus defaultValue={own?.name} placeholder="Ví dụ: ChatGPT Plus 1 tháng BH 1 tháng" />
             </label>
             <CategoryInput value={own?.category ?? ""} />
             <div className="dialog-grid">
@@ -897,7 +895,7 @@ export function ProductDetail() {
           {own ? (
             <>
               <label>
-                Tên sản phẩm <input name="name" maxLength={120} required defaultValue={own.name} />
+                Tên sản phẩm <input name="name" maxLength={200} required defaultValue={own.name} />
               </label>
               <CategoryInput value={own.category} />
               <label>

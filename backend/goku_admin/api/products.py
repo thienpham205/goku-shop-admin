@@ -28,8 +28,8 @@ class NewProduct(BaseModel):
     name: str = Field("", max_length=1000)
     price: str = Field("", max_length=40)
     category: str = Field("", max_length=200)
-    description: str = Field("", max_length=4000)
-    guide: str = Field("", max_length=12000)
+    description: str = ""
+    guide: str = ""
     items: str = Field("", max_length=MAX_ITEMS_TEXT)
     kind: str = Field("account", max_length=10)
     ctv_price: str = Field("", max_length=40)
@@ -44,8 +44,8 @@ class ProductChange(BaseModel):
     name: str = Field("", max_length=1000)
     price: str = Field("", max_length=40)
     category: str = Field("", max_length=200)
-    description: str = Field("", max_length=4000)
-    guide: str = Field("", max_length=12000)
+    description: str = ""
+    guide: str = ""
     sale_price: str = Field("", max_length=40)
     limit: str = Field("", max_length=20)
     kind: str = Field("account", max_length=10)
