@@ -349,11 +349,12 @@ class ShopApiTests(ShopTestCase):
         self.assertEqual((row["ref"], row["source"], row["price"], row["brand"]), (reference, "market", 55_000, "Khác"))
         self.assertEqual([item["ref"] for item in self.get("/api/bot/featured")["featured"]], [reference])
 
+        self.post("/api/notifications/seen")  # the admin's price edits above
         # A price change at the source reaches every shop; this one took the product, so it can stop selling it.
         with patch("app.services.market.fetch_products", return_value=[replace(source[0], amount="45000")]):
             self.assertEqual(self.post("/api/wallets/source/sync", client=operator), {"products": 1})
         events = self.get("/api/notifications")
-        self.assertEqual((events["unseen"], events["events"][0]["heading"], events["events"][0]["ref"]), (1, "Giá nguồn hàng đã thay đổi", reference))
+        self.assertEqual((events["unseen"], events["events"][0]["heading"], events["events"][0]["ref"]), (1, "Sản phẩm đã tự động cập nhật", reference))
         self.call("PUT", f"/api/products/{reference}", {"limit": "", "sale_price": "44.000"}, expected=400)  # under the new price
         self.post(f"/api/products/{reference}/visibility", {"hidden": True})
         self.assertTrue(self.get("/api/notifications")["events"][0]["hidden"])
@@ -780,10 +781,14 @@ class ShopApiTests(ShopTestCase):
         self.assertEqual([(row["role"], row["cost"], row["sale"], row["profit"], row["held"]) for row in trades["rows"]],
                          [("Nhập", 31_000, 45_000, 14_000, 15_500)])
         self.assertEqual(self.get("/api/market/ranking")[0]["sold"], 1)
-        self.assertEqual([row["note"] for row in self.get("/api/market/changes")], ["Giá chợ: 30.000 → 31.000"])
+        with closing(Market(self.registry.root / "market.sqlite3")) as market, market.db:  # one logged before both texts were kept
+            market.db.execute("INSERT INTO changes (listing_id, note, created) VALUES (?, ?, ?)",
+                              (listing["id"], "Tên: A · 1 → B · Giá chợ: 1 → 2 · Đổi mô tả", int(time.time())))
         notice = self.get("/api/notifications")
+        self.assertEqual([event["changes"] for event in notice["events"]],
+                         [[["Tên", "A · 1", "B"], ["Giá chợ", "1", "2"], ["Mô tả", None, None]], [["Giá chợ", "30.000", "31.000"]]])
         self.assertEqual((notice["unseen"], notice["events"][0]["heading"], notice["events"][0]["ref"]),
-                         (1, "Sản phẩm chợ đã thay đổi", source_ref(MARKET_PREFIX + str(listing["id"]))))
+                         (2, "Sản phẩm đã tự động cập nhật", source_ref(MARKET_PREFIX + str(listing["id"]))))
         self.post("/api/notifications/seen")
         self.assertEqual(self.get("/api/session")["attention"]["notifications"], 0)
         row = trades["rows"][0]

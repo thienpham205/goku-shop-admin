@@ -58,6 +58,15 @@ class Workspace:
         """The last source catalog event this shop has seen: the catalog is shared, so each shop keeps its own mark."""
         return int(store.settings().get("events_seen") or 0)
 
+    def news(self, market):
+        """(source catalog events, market changes) of the last 30 days about goods this shop resells. Names and prices
+        of source goods come as market changes, with the price this shop pays."""
+        account = self.account.username
+        taken = {listing["sku"] for listing in market.resold(account) if listing["database"] == SOURCE}
+        events = [event for event in market.source.events(limit=3000)
+                  if event[2] in {"soldout", "restock", "removed"} and event[3] in taken]
+        return events, market.changes(account, days=30, limit=200)
+
     def changes_seen(self, store):
         """The last market change (another seller's edit or removal) this shop has seen."""
         return int(store.settings().get("changes_seen") or 0)
@@ -103,9 +112,8 @@ class Workspace:
             warranty = store.db.execute("SELECT count(*) FROM warranty_requests WHERE state='open'").fetchone()[0]
             seen, changes_seen = self.events_seen(store), self.changes_seen(store)
         with self.market() as market:
-            unseen = market.source.db.execute("SELECT count(*) FROM catalog_events WHERE id>?", (seen,)).fetchone()[0]
-            unseen += sum(change["id"] > changes_seen and change["database"] != SOURCE
-                          for change in market.changes(self.account.username, days=30, limit=200))
+            events, changes = self.news(market)
+            unseen = sum(event[0] > seen for event in events) + sum(change["id"] > changes_seen for change in changes)
             hand_overs = len(market.waiting(self.account.username))
         return {"orders": waiting + warranty, "notifications": unseen, "market": hand_overs}
 

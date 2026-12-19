@@ -598,7 +598,8 @@ button.tag:hover { transform: none; box-shadow: none; text-decoration: underline
 }
 .notice-card {
   display: grid;
-  gap: 6px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 6px 14px;
   padding: 14px 16px;
   border: 2px solid #000;
   background: #fff;
@@ -608,12 +609,11 @@ button.tag:hover { transform: none; box-shadow: none; text-decoration: underline
   box-shadow: 4px 4px 0 #000;
 }
 .notice-card p {
-  margin: 0;
+  margin: 4px 0 10px;
 }
-.notice-card .notice-product {
-  font-weight: 700;
-  color: #1d3fd8;
-}
+/* The seller's texts before and after an edit, side by side with their line breaks. */
+.table-change-detail td { white-space: pre-line; overflow-wrap: anywhere; vertical-align: top; }
+@media (max-width: 700px) { .notice-card { grid-template-columns: auto minmax(0, 1fr); } .notice-card > small { grid-column: 2; } }
 .file-pick {
   display: inline-block;
   width: max-content;

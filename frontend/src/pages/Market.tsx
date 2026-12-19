@@ -695,7 +695,6 @@ const margin = (listing: Resale) => (listing.sale_price || listing.price) - list
 
 function Reselling({ run }: { run: Run }) {
   const { data, error, status, reload } = useApi<Resale[]>("/market/reselling");
-  const changes = useApi<{ name: string; note: string; created: number }[]>("/market/changes");
   const [sort, setSort] = useState("");
   const [q, setQ] = useState("");
   const [editing, setEditing] = useState<Resale | null>(null);
@@ -722,19 +721,6 @@ function Reselling({ run }: { run: Run }) {
   );
   return (
     <>
-      {!!changes.data?.length && (
-        <Panel title="Người bán vừa đổi gói">
-          <p className="context">
-            Bot của bạn đã tự dùng tên và giá mới. Nếu giá tối thiểu treo tăng cao hơn giá bot của bạn, gói sẽ ẩn khỏi bot cho tới khi bạn sửa giá.
-          </p>
-          <Table
-            columns={["Thời gian", "Gói", "Thay đổi"]}
-            empty=""
-            kind="market-changes"
-            rows={changes.data.map((row) => [dateLabel(row.created), row.name, row.note])}
-          />
-        </Panel>
-      )}
       <Panel title="Sản phẩm đang treo" controls={sorter}>
         <p className="context">
           Gói bạn lấy từ chợ hiện trong bot như gói thường. Sửa để đổi tên, emoji, mô tả, hướng dẫn và giá bot; ẩn hoặc giới hạn số bán ở trang{" "}

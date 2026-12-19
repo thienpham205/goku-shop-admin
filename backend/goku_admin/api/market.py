@@ -312,14 +312,6 @@ def ranking(work: Workspace = Depends(shop)):
         return [dict(row) for row in market.ranking()]
 
 
-@router.get("/market/changes")
-def changes(work: Workspace = Depends(shop)):
-    """Recent name and price changes sellers made to listings this shop resells."""
-    with work.market() as market:
-        return [{"name": row["name"], "note": row["note"] if row["kind"] != "removed" else "Người bán đã gỡ khỏi chợ",
-                 "created": row["created"]} for row in market.changes(work.account.username)]
-
-
 @router.post("/market/deposits")
 def deposit(body: Deposit, work: Workspace = Depends(shop)):
     """Send the TxID of a USDT transfer; the operator checks it before the wallet is credited."""

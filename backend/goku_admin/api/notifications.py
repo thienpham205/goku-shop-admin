@@ -1,6 +1,9 @@
 """What changed in goods this shop sells: the admin's source products, and listings other sellers changed or took off
 the market."""
 
+import json
+import re
+
 from fastapi import APIRouter, Depends
 
 from app.services.market import SOURCE
@@ -10,20 +13,27 @@ from app.services.supplier import MARKET_PREFIX, source_ref
 from .context import Workspace, shop
 
 router = APIRouter()
-EVENT_HEADINGS = {"added": "Nguồn hàng có gói mới", "renamed": "Sản phẩm đã tự động thay đổi", "price": "Giá nguồn hàng đã thay đổi",
-                  "soldout": "Nguồn hàng đã hết hàng", "restock": "Nguồn hàng có hàng lại", "removed": "Nguồn hàng ngừng bán"}
-CHANGE_DAYS = 30
+EVENT_HEADINGS = {"soldout": "Nguồn hàng đã hết hàng", "restock": "Nguồn hàng có hàng lại", "removed": "Nguồn hàng ngừng bán"}
+OLD_NOTE = re.compile(r"(Tên|Giá chợ|Giá tối thiểu treo): (.*?) → (.*?)(?= · (?:Giá chợ|Giá tối thiểu treo|Đổi mô tả)|$)")
+
+
+def change_detail(change):
+    """[[what, before, after], ...]; changes logged before both texts were kept only have their note."""
+    detail = json.loads(change["detail"])
+    if not detail:
+        detail = [list(found) for found in OLD_NOTE.findall(change["note"])]
+        if change["note"].endswith("Đổi mô tả"):
+            detail.append(["Mô tả", None, None])
+    return detail
 
 
 @router.get("/notifications")
 def notifications(work: Workspace = Depends(shop)):
     account = work.account.username
     with work.market() as market:
-        events = market.source.events()
+        events, changes = work.news(market)
         resold = {listing["id"]: listing for listing in market.resold(account)}
         taken = {listing["sku"]: MARKET_PREFIX + str(number) for number, listing in resold.items() if listing["database"] == SOURCE}
-        # the source's own changes already come as catalog events
-        changes = [change for change in market.changes(account, days=CHANGE_DAYS, limit=200) if change["database"] != SOURCE]
     with work.store() as store:
         offers, seen, market_seen = BankOrders(store).offers(), work.events_seen(store), work.changes_seen(store)
 
@@ -34,19 +44,26 @@ def notifications(work: Workspace = Depends(shop)):
 
     rows = []
     for number, created, kind, product_id, title, detail, _ in events:
-        rows.append({"created": created, "heading": EVENT_HEADINGS.get(kind, kind), "title": title, "text": detail,
-                     "seen": number <= seen, **actions(taken.get(product_id))})
+        rows.append({"created": created, "heading": EVENT_HEADINGS[kind], "text": f"{title} · {detail}", "title": title,
+                     "seller": "", "changes": [], "seen": number <= seen, **actions(taken.get(product_id))})
     for change in changes:
         removed = change["kind"] == "removed"
-        seller = "@" + change["bot"] if change["bot"] else "Seller"
-        rows.append({"created": change["created"], "heading": "Sản phẩm chợ đã bị gỡ" if removed else "Sản phẩm chợ đã thay đổi",
-                     "title": change["name"],
-                     "text": f"Seller {seller} đã gỡ hoặc xóa gói này khỏi chợ." if removed
-                     else f'Seller {seller} đã cập nhật: {change["note"]}.',
-                     "seen": change["id"] <= market_seen,
+        seller, name = "Seller @" + change["bot"] if change["bot"] else "Nguồn hàng", change["name"]
+        detail = [] if removed else change_detail(change)
+        listing = resold.get(change["listing_id"])
+        own = {"Tên": listing["own_name"], "Mô tả": listing["own_description"]} if listing else {}
+        if removed:
+            heading, text = "Sản phẩm chợ đã bị gỡ", f'{seller} đã gỡ hoặc xóa "{name}" khỏi chợ.'
+        elif any(own.get(what) for what, _, _ in detail):
+            heading, text = "Sản phẩm chợ đã thay đổi", f'{seller} đã cập nhật "{name}". Bot của bạn giữ tên hoặc mô tả bạn tự đặt.'
+        else:
+            heading = "Sản phẩm đã tự động cập nhật"
+            text = f'{seller} đã thay đổi nội dung của "{name}". Các nội dung thay đổi đã được tự động cập nhật vào sản phẩm của bạn.'
+        rows.append({"created": change["created"], "heading": heading, "text": text, "title": name,
+                     "seller": change["bot"] or "", "changes": detail, "seen": change["id"] <= market_seen,
                      **actions(None if removed or change["listing_id"] not in resold else MARKET_PREFIX + str(change["listing_id"]))})
     rows.sort(key=lambda row: row["created"], reverse=True)
-    return {"events": rows, "unseen": sum(not row["seen"] for row in rows)}
+    return {"events": rows[:200], "unseen": sum(not row["seen"] for row in rows)}
 
 
 @router.post("/notifications/seen")

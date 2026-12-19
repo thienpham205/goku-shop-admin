@@ -1,9 +1,9 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { post, query, useApi } from "../api";
-import { Details, Notice, PageHeading, Panel, Pending, Status, Table, useNotice } from "../components/ui";
-import { dateLabel, group } from "../format";
+import { post, useApi } from "../api";
+import { Details, Icon, Notice, PageHeading, Panel, Pending, Status, Table, useModal, useNotice } from "../components/ui";
+import { dateLabel, group, sellerLabel } from "../format";
 
 const BROADCAST_STATES: Record<string, [string, string]> = {
   sending: ["Đang gửi", "progress"],
@@ -167,11 +167,22 @@ export function Broadcast() {
   );
 }
 
-type Event = { created: number; heading: string; title: string; text: string; seen: boolean; ref: string | null; hidden: boolean | null };
+type Event = {
+  created: number;
+  heading: string;
+  title: string;
+  text: string;
+  seller: string;
+  changes: [string, string | null, string | null][]; // what, before, after; null: the texts were not kept
+  seen: boolean;
+  ref: string | null;
+  hidden: boolean | null;
+};
 
 export function Notifications() {
   const { data, error, status, reload } = useApi<{ events: Event[]; unseen: number }>("/notifications");
   const { notice, run } = useNotice();
+  const [open, setOpen] = useState<Event | null>(null);
   if (!data) return <Pending error={error} status={status} />;
   const controls = (
     <div className="related-tabs">
@@ -183,53 +194,97 @@ export function Notifications() {
       </button>
     </div>
   );
+  const toggle = (event: Event) =>
+    event.hidden !== null && (
+      <button
+        className="secondary"
+        onClick={() => {
+          setOpen(null);
+          run(() => post(`/products/${event.ref}/visibility`, { hidden: !event.hidden }), event.hidden ? "Đã treo lại gói." : "Đã gỡ treo gói khỏi bot.", reload);
+        }}
+      >
+        {event.hidden ? "Treo lại" : "Gỡ treo"}
+      </button>
+    );
   return (
     <>
       <PageHeading title="Thông báo">Các cập nhật hệ thống liên quan đến sản phẩm bạn đang treo từ chợ hoặc Nguồn hàng.</PageHeading>
       <Notice notice={notice} />
       <Panel title="Thông báo" controls={controls}>
         <p className="context">
-          Seller sửa hoặc gỡ gói bạn đang treo, Nguồn hàng có gói mới, đổi tên, đổi giá, hết hàng hoặc có hàng lại. Gỡ treo để ẩn gói khỏi bot, Treo lại
-          để bán tiếp. Lưu trong 30 ngày.
+          Bot của bạn tự dùng tên, mô tả và giá mới của seller. Nếu giá tối thiểu treo tăng cao hơn giá bot của bạn, gói sẽ ẩn khỏi bot cho tới khi bạn
+          sửa giá. Lưu trong 30 ngày.
         </p>
         {!data.events.length && <p className="context">Chưa có thông báo nào.</p>}
         <ul className="notice-list">
           {data.events.map((event, index) => (
             <li key={index} className={event.seen ? "notice-card" : "notice-card unseen"}>
-              <strong>{event.heading}</strong>
-              {event.title && <p className="notice-product">{event.title}</p>}
-              {event.text && <p>{event.text}</p>}
-              <small>{dateLabel(event.created)}</small>
-              <div className="visitor-row-actions">
-                {event.ref ? (
-                  <>
-                    <Link className="outline-button" to={`/products/${event.ref}`}>
+              <Icon name="bell" />
+              <div>
+                <strong>{event.heading}</strong>
+                <p>{event.text}</p>
+                <div className="visitor-row-actions">
+                  {event.changes.length ? (
+                    <button className="secondary" onClick={() => setOpen(event)}>
                       Xem ngay thay đổi
-                    </Link>
-                    {event.hidden !== null && (
-                      <button
-                        className="secondary"
-                        onClick={() =>
-                          run(() => post(`/products/${event.ref}/visibility`, { hidden: !event.hidden }), event.hidden ? "Đã treo lại gói." : "Đã gỡ treo gói khỏi bot.", reload)
-                        }
-                      >
-                        {event.hidden ? "Treo lại" : "Gỡ treo"}
-                      </button>
-                    )}
-                    {event.hidden === false && <small>Đang treo</small>}
-                  </>
-                ) : (
-                  event.title && (
-                    <Link className="outline-button" to={"/" + query({ q: event.title })}>
-                      Tìm sản phẩm
-                    </Link>
-                  )
-                )}
+                    </button>
+                  ) : (
+                    event.ref && (
+                      <Link className="secondary" to={`/products/${event.ref}`}>
+                        Xem sản phẩm
+                      </Link>
+                    )
+                  )}
+                  {toggle(event)}
+                </div>
               </div>
+              <small>{dateLabel(event.created)}</small>
             </li>
           ))}
         </ul>
       </Panel>
+      {open && <ChangeDialog event={open} action={toggle(open)} close={() => setOpen(null)} />}
     </>
+  );
+}
+
+function ChangeDialog({ event, action, close }: { event: Event; action: ReactNode; close: () => void }) {
+  const dialog = useModal();
+  return (
+    <dialog ref={dialog} className="dialog dialog-wide" aria-labelledby="change-title" onClose={close}>
+      <div className="dialog-body">
+        <div className="dialog-head">
+          <h2 id="change-title">Chi tiết thay đổi</h2>
+          <button type="button" className="secondary" aria-label="Đóng" onClick={() => dialog.current?.close()}>
+            ×
+          </button>
+        </div>
+        <div className="dialog-box">
+          <strong>{event.title}</strong>
+          <small>Seller gốc: {sellerLabel(event.seller)}</small>
+        </div>
+        <Table
+          columns={["Nội dung", "Trước", "Sau"]}
+          empty=""
+          kind="change-detail"
+          rows={event.changes.map(([what, before, after]) =>
+            after === null
+              ? [<strong>{what}</strong>, "Không lưu (thay đổi cũ)", "Mô tả mới đang hiện trong sản phẩm"]
+              : [<strong>{what}</strong>, before || "(trống)", after || "(trống)"],
+          )}
+        />
+        <div className="dialog-actions">
+          <button type="button" className="outline-button" onClick={() => dialog.current?.close()}>
+            Đóng
+          </button>
+          {event.ref && (
+            <Link className="outline-button" to={`/products/${event.ref}`}>
+              Mở sản phẩm
+            </Link>
+          )}
+          {action}
+        </div>
+      </div>
+    </dialog>
   );
 }
