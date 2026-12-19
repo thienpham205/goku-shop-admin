@@ -182,6 +182,11 @@ def update(reference: str, body: ProductChange, work: Workspace = Depends(shop))
                     store.db.execute("UPDATE products SET name=?, price=? WHERE sku=?", (name, price, row["sku"]))
                 store.set_details(row["sku"], *details)
                 store.set_kind(row["sku"], body.kind)
+                with work.market() as market:  # the shops that resell it see the edit too
+                    for listed in market.listings():
+                        if (listed["seller"], listed["sku"]) == (work.account.username, row["sku"]):
+                            market.put(work.account.username, bot_name(work), work.database, store.product(row["sku"]),
+                                       listed["price"], listed["min_price"])
                 # featured stays as chosen in Cấu hình bot
                 orders.save_offer(product.product_id, price, None, None, None, ctv_price, usdt_price)
             else:

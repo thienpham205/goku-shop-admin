@@ -51,11 +51,11 @@ def notifications(work: Workspace = Depends(shop)):
         seller, name = "Seller @" + change["bot"] if change["bot"] else "Nguồn hàng", change["name"]
         detail = [] if removed else change_detail(change)
         listing = resold.get(change["listing_id"])
-        own = {"Tên": listing["own_name"], "Mô tả": listing["own_description"]} if listing else {}
+        own = {"Tên": listing["own_name"], "Mô tả": listing["own_description"], "Hướng dẫn sử dụng": listing["guide"]} if listing else {}
         if removed:
             heading, text = "Sản phẩm chợ đã bị gỡ", f'{seller} đã gỡ hoặc xóa "{name}" khỏi chợ.'
         elif any(own.get(what) for what, _, _ in detail):
-            heading, text = "Sản phẩm chợ đã thay đổi", f'{seller} đã cập nhật "{name}". Bot của bạn giữ tên hoặc mô tả bạn tự đặt.'
+            heading, text = "Sản phẩm chợ đã thay đổi", f'{seller} đã cập nhật "{name}". Bot của bạn giữ phần bạn tự đặt.'
         else:
             heading = "Sản phẩm đã tự động cập nhật"
             text = f'{seller} đã thay đổi nội dung của "{name}". Các nội dung thay đổi đã được tự động cập nhật vào sản phẩm của bạn.'

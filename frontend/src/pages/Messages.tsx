@@ -212,7 +212,7 @@ export function Notifications() {
       <Notice notice={notice} />
       <Panel title="Thông báo" controls={controls}>
         <p className="context">
-          Bot của bạn tự dùng tên, mô tả và giá mới của seller. Nếu giá tối thiểu treo tăng cao hơn giá bot của bạn, gói sẽ ẩn khỏi bot cho tới khi bạn
+          Bot của bạn tự dùng tên, mô tả, hướng dẫn và giá mới của seller. Nếu giá tối thiểu treo tăng cao hơn giá bot của bạn, gói sẽ ẩn khỏi bot cho tới khi bạn
           sửa giá. Lưu trong 30 ngày.
         </p>
         {!data.events.length && <p className="context">Chưa có thông báo nào.</p>}
@@ -270,7 +270,7 @@ function ChangeDialog({ event, action, close }: { event: Event; action: ReactNod
           rows={event.changes.map(([what, before, after]) =>
             after === null
               ? [<strong>{what}</strong>, "Không lưu (thay đổi cũ)", "Mô tả mới đang hiện trong sản phẩm"]
-              : [<strong>{what}</strong>, before || "(trống)", after || "(trống)"],
+              : [<strong>{what}</strong>, before || "Trống", after || "Trống"],
           )}
         />
         <div className="dialog-actions">

@@ -682,6 +682,13 @@ class ShopApiTests(ShopTestCase):
                          ("Canva Pro năm", 21_000, 26_000, "Đăng nhập", "Canva Pro năm"))
         mine = next(row for row in self.get("/api/market/listings") if row["id"] == own_listing)
         self.assertEqual((mine["mine"], mine["resold"]), (True, False))  # listed for everyone, marked as its own
+        # An edit on the product's own page reaches the market too, at the same market prices.
+        self.call("PUT", f"/api/products/{source_ref(OWN_PREFIX + 'own')}", {"name": "Canva 12 tháng", "price": "30000", "guide": "Đổi mật khẩu"})
+        row = self.get("/api/market/mine")["listings"][0]
+        self.assertEqual((row["name"], row["price"], row["min_price"]), ("Canva 12 tháng", 21_000, 26_000))
+        with closing(Market(self.registry.root / "market.sqlite3")) as market:
+            detail = market.db.execute("SELECT detail FROM changes ORDER BY id DESC").fetchone()[0]
+        self.assertIn(["Hướng dẫn sử dụng", "Đăng nhập", "Đổi mật khẩu"], json.loads(detail))
         self.post(f"/api/market/listings/{own_listing}/resell", expected=400)
         self.call("DELETE", f"/api/market/listings/{listing}", expected=403)  # only the seller takes it off
         self.call("DELETE", f"/api/market/listings/{own_listing}")
