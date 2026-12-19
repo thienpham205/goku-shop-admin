@@ -51,6 +51,12 @@ class Withdrawal(BaseModel):
     amount: str = Field(max_length=40)
 
 
+def ledger_label(row):
+    """A market wallet entry's kind; money the operator took by hand is not a withdrawal the account asked for."""
+    by_hand = row["kind"] == "withdrawal" and not row["reference"].startswith("withdrawal:")
+    return "Trừ ví chợ" if by_hand else LEDGER_KINDS[row["kind"]]
+
+
 def withdrawal_json(row):
     return {"id": row["id"], "account": row["account"], "method": row["method"], "method_label": DEPOSIT_METHODS[row["method"]],
             "address": row["address"], "usdt": usdt_label(row["usdt_units"]), "amount": row["amount"],
@@ -191,7 +197,7 @@ def wallet(work: Workspace = Depends(shop)):
         return {"balance": market.balance(account), "held": market.held(account), "hold": market.hold_settings(),
                 "trusted": account in market.trusted(), "sales": totals.get("sale", 0),
                 "purchases": -(totals.get("purchase", 0) + totals.get("refund", 0)),
-                "history": [{"created": row["created"], "kind": LEDGER_KINDS[row["kind"]], "delta": row["delta"],
+                "history": [{"created": row["created"], "kind": ledger_label(row), "delta": row["delta"],
                              "note": row["note"] or row["reference"]} for row in market.history(account)],
                 "deposit": market.deposit_settings(), "deposits": [deposit_json(row) for row in market.deposits(account)],
                 "withdrawals": [withdrawal_json(row) for row in withdrawals],

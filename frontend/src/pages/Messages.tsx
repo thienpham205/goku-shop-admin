@@ -208,7 +208,7 @@ export function Notifications() {
     );
   return (
     <>
-      <PageHeading title="Thông báo">Các cập nhật hệ thống liên quan đến sản phẩm bạn đang treo từ chợ hoặc Nguồn hàng.</PageHeading>
+      <PageHeading title="Thông báo">Cập nhật về sản phẩm bạn đang treo từ chợ hoặc Nguồn hàng, và tiền cộng, trừ trong ví chợ của bạn.</PageHeading>
       <Notice notice={notice} />
       <Panel title="Thông báo" controls={controls}>
         <p className="context">

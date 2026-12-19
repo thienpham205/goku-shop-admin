@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 import re
 
 from app.bot.navigation import BRAND_KEYS, BRANDS, product_brand
-from app.services.market import LEDGER_KINDS, SOURCE, provider_kind, unit_price
+from app.services.market import SOURCE, provider_kind, unit_price
 from app.services.payments.binance import ADDRESS, PAY_ID, BinanceError
 from app.services.supplier import CatalogError, fetch_balance
 
@@ -17,7 +17,7 @@ from ..auth import USERNAME, add_user, password_hash
 from ..deposit_check import check_deposit
 from .common import REVENUE_STATES, fail, marks, parse_price
 from .context import Workspace, operator
-from .market import TXID, deposit_json, withdrawal_json
+from .market import TXID, deposit_json, ledger_label, withdrawal_json
 from .products import Visibility
 
 router = APIRouter()
@@ -137,7 +137,8 @@ def check_password(password):
 
 @router.get("/users")
 def users(work: Workspace = Depends(operator)):
-    return entries(work)
+    with work.market() as market:
+        return [entry | {"balance": market.balance(entry["username"])} for entry in entries(work)]
 
 
 @router.post("/users")
@@ -158,7 +159,7 @@ def user(username: str, work: Workspace = Depends(operator)):
     entry = entry_or_404(work, username)
     with work.market() as market:
         entry["wallet"] = {"balance": market.balance(username), "history": [
-            {"created": row["created"], "kind": LEDGER_KINDS[row["kind"]], "delta": row["delta"], "note": row["note"]}
+            {"created": row["created"], "kind": ledger_label(row), "delta": row["delta"], "note": row["note"]}
             for row in market.history(username, 30)]}
     return entry
 
@@ -188,13 +189,13 @@ def run(username: str, body: Running, work: Workspace = Depends(operator)):
 
 @router.post("/users/{username}/wallet")
 def wallet(username: str, body: WalletChange, work: Workspace = Depends(operator)):
-    """Credit a market wallet by hand (a deposit that missed its check) or record money the operator paid out of it."""
+    """Add money to a market wallet by hand (a deposit that missed its check) or take some; the account is told why."""
     entry_or_404(work, username)
     if body.action not in ("deposit", "withdrawal"):
         fail(400, "Thao tác ví chợ không hợp lệ.")
     note = body.note.strip()[:200]
-    if body.action == "deposit" and not note:
-        fail(400, "Ghi lý do cộng tiền, ví dụ TxID của lần nạp quá hạn.")
+    if not note:
+        fail(400, "Ghi lý do để người dùng biết, ví dụ TxID của lần nạp quá hạn.")
     with work.market() as market:
         try:
             market.adjust(username, parse_price(body.amount) * (1 if body.action == "deposit" else -1), note)

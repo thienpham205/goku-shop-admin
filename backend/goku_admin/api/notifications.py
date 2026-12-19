@@ -1,5 +1,5 @@
 """What changed in goods this shop sells: the admin's source products, and listings other sellers changed or took off
-the market."""
+the market; and money put into or taken from its market wallet."""
 
 import json
 import re
@@ -10,6 +10,7 @@ from app.services.market import SOURCE
 from app.services.payments.sepay_orders import BankOrders
 from app.services.supplier import MARKET_PREFIX, source_ref
 
+from .common import vnd
 from .context import Workspace, shop
 
 router = APIRouter()
@@ -31,11 +32,12 @@ def change_detail(change):
 def notifications(work: Workspace = Depends(shop)):
     account = work.account.username
     with work.market() as market:
-        events, changes = work.news(market)
+        events, changes, wallet = work.news(market)
         resold = {listing["id"]: listing for listing in market.resold(account)}
         taken = {listing["sku"]: MARKET_PREFIX + str(number) for number, listing in resold.items() if listing["database"] == SOURCE}
     with work.store() as store:
         offers, seen, market_seen = BankOrders(store).offers(), work.events_seen(store), work.changes_seen(store)
+        wallet_seen = work.wallet_seen(store)
 
     def actions(product_id):
         # only goods this shop still resells have a page to open and a sale to stop or resume
@@ -62,6 +64,11 @@ def notifications(work: Workspace = Depends(shop)):
         rows.append({"created": change["created"], "heading": heading, "text": text, "title": name,
                      "seller": change["bot"] or "", "changes": detail, "seen": change["id"] <= market_seen,
                      **actions(None if removed or change["listing_id"] not in resold else MARKET_PREFIX + str(change["listing_id"]))})
+    for entry in wallet:
+        heading, done = ("Ví chợ được cộng tiền", "cộng {} vào") if entry["delta"] > 0 else ("Ví chợ bị trừ tiền", "trừ {} khỏi")
+        rows.append({"created": entry["created"], "heading": heading, "title": "", "seller": "", "changes": [],
+                     "text": f"Đã {done.format(vnd(abs(entry['delta'])))} ví chợ của bạn." + (f" Lý do: {entry['note']}" if entry["note"] else ""),
+                     "seen": entry["id"] <= wallet_seen, **actions(None)})
     rows.sort(key=lambda row: row["created"], reverse=True)
     return {"events": rows[:200], "unseen": sum(not row["seen"] for row in rows)}
 
@@ -71,6 +78,7 @@ def seen(work: Workspace = Depends(shop)):
     with work.market() as market:
         last = market.source.db.execute("SELECT coalesce(max(id), 0) FROM catalog_events").fetchone()[0]
         change = market.db.execute("SELECT coalesce(max(id), 0) FROM changes").fetchone()[0]
+        entry = market.db.execute("SELECT coalesce(max(id), 0) FROM ledger").fetchone()[0]
     with work.store() as store:
-        store.save_settings({"events_seen": last, "changes_seen": change})
+        store.save_settings({"events_seen": last, "changes_seen": change, "wallet_seen": entry})
     return {}

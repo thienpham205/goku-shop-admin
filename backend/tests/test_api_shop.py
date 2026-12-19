@@ -733,15 +733,22 @@ class ShopApiTests(ShopTestCase):
         self.post(f"/api/wallets/deposits/{request['id']}", {"approve": True})
         self.post(f"/api/wallets/deposits/{request['id']}", {"approve": True}, expected=409)  # credited once
         self.assertEqual(self.get("/api/wallets")["balances"], [{"username": "owner", "balance": 250_000, "held": 0, "trusted": False}])
-        self.post("/api/users/owner/wallet", {"action": "withdrawal", "amount": "300000"}, expected=400)
+        self.post("/api/users/owner/wallet", {"action": "withdrawal", "amount": "300000", "note": "x"}, expected=400)  # more than it holds
+        self.post("/api/users/owner/wallet", {"action": "withdrawal", "amount": "80000"}, expected=400)  # the account must be told why
         self.post("/api/users/owner/wallet", {"action": "bonus", "amount": "30000", "note": "x"}, expected=400)
         self.assertEqual(self.post("/api/users/owner/wallet", {"action": "deposit", "amount": "30.000", "note": "TxID quá hạn"})["balance"], 280_000)
-        self.assertEqual(self.post("/api/users/owner/wallet", {"action": "withdrawal", "amount": "80000"})["balance"], 200_000)
+        self.assertEqual(self.post("/api/users/owner/wallet", {"action": "withdrawal", "amount": "80000", "note": "Cộng nhầm"})["balance"], 200_000)
+        self.assertEqual(self.get("/api/users")[0]["balance"], 200_000)
         self.assertEqual([(entry["kind"], entry["note"]) for entry in self.get("/api/users/owner")["wallet"]["history"]][:2],
-                         [("Rút ví chợ", ""), ("Nạp ví chợ", "TxID quá hạn")])
+                         [("Trừ ví chợ", "Cộng nhầm"), ("Nạp ví chợ", "TxID quá hạn")])
         self.assertEqual(self.get("/api/session")["attention"], {"deposits": 0})
 
         self.login("owner", "owner-password")
+        events = self.get("/api/notifications")["events"]  # newest first, but these may share a second
+        self.assertEqual(sorted(event["text"] for event in events if not event["seen"])[-1], "Đã trừ 80.000 ₫ khỏi ví chợ của bạn. Lý do: Cộng nhầm")
+        self.assertEqual((len(events), self.get("/api/session")["attention"]["notifications"]), (3, 3))
+        self.post("/api/notifications/seen")
+        self.assertEqual(self.get("/api/session")["attention"]["notifications"], 0)
         payout = {"method": "bep20", "address": "0x" + "56" * 20, "amount": "2"}
         self.post("/api/market/withdrawals", payout | {"address": "0x12"}, expected=400)
         self.post("/api/market/withdrawals", payout | {"method": "binance_pay"}, expected=400)  # not a Binance ID
@@ -796,10 +803,10 @@ class ShopApiTests(ShopTestCase):
             market.db.execute("INSERT INTO changes (listing_id, note, created) VALUES (?, ?, ?)",
                               (listing["id"], "Tên: A · 1 → B · Giá chợ: 1 → 2 · Đổi mô tả", int(time.time())))
         notice = self.get("/api/notifications")
-        self.assertEqual([event["changes"] for event in notice["events"]],
+        self.assertEqual([event["changes"] for event in notice["events"] if event["changes"]],
                          [[["Tên", "A · 1", "B"], ["Giá chợ", "1", "2"], ["Mô tả", None, None]], [["Giá chợ", "30.000", "31.000"]]])
         self.assertEqual((notice["unseen"], notice["events"][0]["heading"], notice["events"][0]["ref"]),
-                         (2, "Sản phẩm đã tự động cập nhật", source_ref(MARKET_PREFIX + str(listing["id"]))))
+                         (3, "Sản phẩm đã tự động cập nhật", source_ref(MARKET_PREFIX + str(listing["id"]))))
         self.post("/api/notifications/seen")
         self.assertEqual(self.get("/api/session")["attention"]["notifications"], 0)
         row = trades["rows"][0]

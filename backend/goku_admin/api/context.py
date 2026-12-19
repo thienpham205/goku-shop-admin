@@ -4,6 +4,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 import re
+from time import time
 
 from fastapi import Depends, Request
 
@@ -59,17 +60,26 @@ class Workspace:
         return int(store.settings().get("events_seen") or 0)
 
     def news(self, market):
-        """(source catalog events, market changes) of the last 30 days about goods this shop resells. Names and prices
-        of source goods come as market changes, with the price this shop pays."""
+        """(source catalog events, market changes, market wallet entries) of the last 30 days: goods this shop resells,
+        and money put into or taken from its wallet. Names and prices of source goods come as market changes, with the
+        price this shop pays."""
         account = self.account.username
         taken = {listing["sku"] for listing in market.resold(account) if listing["database"] == SOURCE}
         events = [event for event in market.source.events(limit=3000)
                   if event[2] in {"soldout", "restock", "removed"} and event[3] in taken]
-        return events, market.changes(account, days=30, limit=200)
+        wallet = market.db.execute("""
+            SELECT * FROM ledger WHERE account=? AND kind IN ('deposit','withdrawal') AND reference NOT GLOB 'withdrawal:*' AND created>?
+            ORDER BY id DESC LIMIT 200
+        """, (account, int(time()) - 30 * 86400)).fetchall()  # not the withdrawals the account asked for itself
+        return events, market.changes(account, days=30, limit=200), wallet
 
     def changes_seen(self, store):
         """The last market change (another seller's edit or removal) this shop has seen."""
         return int(store.settings().get("changes_seen") or 0)
+
+    def wallet_seen(self, store):
+        """The last entry of the market ledger this shop has seen."""
+        return int(store.settings().get("wallet_seen") or 0)
 
     def bot_configuration(self):
         return BotConfiguration(self.database, managed=self.tenant is not None)
@@ -110,10 +120,11 @@ class Workspace:
             waiting = store.db.execute(f"SELECT count(*) FROM bank_orders WHERE state IN ({marks(ATTENTION_STATES)})",
                                        ATTENTION_STATES).fetchone()[0]
             warranty = store.db.execute("SELECT count(*) FROM warranty_requests WHERE state='open'").fetchone()[0]
-            seen, changes_seen = self.events_seen(store), self.changes_seen(store)
+            seen, changes_seen, wallet_seen = self.events_seen(store), self.changes_seen(store), self.wallet_seen(store)
         with self.market() as market:
-            events, changes = self.news(market)
-            unseen = sum(event[0] > seen for event in events) + sum(change["id"] > changes_seen for change in changes)
+            events, changes, wallet = self.news(market)
+            unseen = (sum(event[0] > seen for event in events) + sum(change["id"] > changes_seen for change in changes)
+                      + sum(entry["id"] > wallet_seen for entry in wallet))
             hand_overs = len(market.waiting(self.account.username))
         return {"orders": waiting + warranty, "notifications": unseen, "market": hand_overs}
 

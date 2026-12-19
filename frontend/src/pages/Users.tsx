@@ -17,6 +17,7 @@ type Entry = {
   tone: string;
   stats: { customers: number; orders: number; revenue: number } | null;
 };
+type ListEntry = Entry & { balance: number };
 
 const BotLink = ({ bot }: { bot: string }) =>
   bot ? (
@@ -36,18 +37,36 @@ const PasswordField = ({ label }: { label: string }) => (
   </label>
 );
 
-/** Credit a market wallet by hand, e.g. for a deposit sent after its check window. */
-async function creditWallet(username: string, run: ReturnType<typeof useNotice>["run"], done?: () => void) {
-  const amount = await ask(`Số tiền (VND) cộng vào ví chợ của ${username}:`, { title: "Cộng tiền ví chợ", input: "", confirm: "Tiếp" });
-  if (amount === null) return;
-  const note = await ask("Lý do (người dùng sẽ thấy), ví dụ TxID của lần nạp đã quá hạn:", { title: "Cộng tiền ví chợ", input: "", confirm: "Cộng tiền" });
-  if (note === null) return;
-  run(() => post(`/users/${encodeURIComponent(username)}/wallet`, { action: "deposit", amount, note }), `Đã cộng ${amount} đ vào ví chợ của ${username}.`, done);
+/** Adds money to or takes it from a market wallet by hand; the account is told, with the reason. */
+function WalletButtons({ username, balance, run, done }: { username: string; balance: number; run: ReturnType<typeof useNotice>["run"]; done: () => void }) {
+  const change = async (action: "deposit" | "withdrawal") => {
+    const [title, verb] = action === "deposit" ? ["Cộng tiền ví chợ", "cộng vào"] : ["Trừ tiền ví chợ", "trừ khỏi"];
+    const amount = await ask(`Số tiền (VND) ${verb} ví chợ của ${username}. Số dư hiện tại: ${vnd(balance)}`, { title, input: "", confirm: "Tiếp" });
+    if (amount === null) return;
+    const example = action === "deposit" ? "TxID của lần nạp đã quá hạn" : "cộng nhầm ngày 16/12";
+    const note = await ask(`Lý do (người dùng sẽ thấy trong thông báo), ví dụ ${example}:`, {
+      title,
+      input: "",
+      confirm: `${action === "deposit" ? "Cộng" : "Trừ"} ${amount} đ`,
+    });
+    if (note === null) return;
+    run(() => post(`/users/${encodeURIComponent(username)}/wallet`, { action, amount, note }), `Đã ${verb} ví chợ của ${username} ${amount} đ.`, done);
+  };
+  return (
+    <>
+      <button className="outline-button tone-add" onClick={() => change("deposit")}>
+        Cộng tiền
+      </button>
+      <button className="outline-button tone-danger" onClick={() => change("withdrawal")}>
+        Trừ tiền
+      </button>
+    </>
+  );
 }
 
 export function Users() {
   const navigate = useNavigate();
-  const { data, error, status } = useApi<Entry[]>("/users");
+  const { data, error, status, reload } = useApi<ListEntry[]>("/users");
   const { notice, run } = useNotice();
   const [params] = useSearchParams();
   const creating = params.get("tab") === "create";
@@ -98,7 +117,7 @@ export function Users() {
           }
         >
           <Table
-            columns={["Tài khoản", "Bot Telegram", "Khách", "Đơn đã thu", "Doanh thu", ""]}
+            columns={["Tài khoản", "Bot Telegram", "Khách", "Đơn đã thu", "Doanh thu", "Ví chợ", ""]}
             empty="Chưa có tài khoản người dùng."
             kind="accounts"
             rows={data.map((entry) => [
@@ -114,10 +133,9 @@ export function Users() {
               entry.stats ? group(entry.stats.customers) : "—",
               entry.stats ? group(entry.stats.orders) : "—",
               <span className="number">{optionalVnd(entry.stats?.revenue)}</span>,
+              <span className="number">{vnd(entry.balance)}</span>,
               <div className="visitor-row-actions">
-                <button className="outline-button tone-add" onClick={() => creditWallet(entry.username, run)}>
-                  Cộng tiền
-                </button>
+                <WalletButtons username={entry.username} balance={entry.balance} run={run} done={reload} />
                 <Link className="outline-button tone-view" to={`/users/${encodeURIComponent(entry.username)}`}>
                   Quản lý
                 </Link>
@@ -169,15 +187,6 @@ export function UserDetail() {
     event.preventDefault();
     const form = event.currentTarget;
     run(() => post(`${path}/password`, formValues(form)), "Đã đặt mật khẩu mới. Các phiên đăng nhập cũ của tài khoản này đã bị đăng xuất.", () => form.reset());
-  };
-  const adjust = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const kind = ((event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null)?.value ?? "withdrawal";
-    run(() => post(`${path}/wallet`, { ...formValues(form), action: kind }), kind === "deposit" ? "Đã cộng tiền vào ví chợ." : "Đã ghi nhận rút ví chợ.", () => {
-      form.reset();
-      reload();
-    });
   };
 
   return (
@@ -239,23 +248,12 @@ export function UserDetail() {
       <Panel title="Ví chợ">
         <p>
           Số dư: <strong className="number">{vnd(data.wallet.balance)}</strong>. Tiền nạp BEP20 hoặc Binance ID được tự duyệt ở trang{" "}
-          <Link to="/wallets">Ví chợ</Link>. Cộng tiền tay khi người dùng đã chuyển nhưng yêu cầu nạp quá hạn (ghi TxID vào ghi chú); ghi nhận rút
-          khi bạn đã chuyển tiền cho người dùng.
+          <Link to="/wallets">Ví chợ</Link>. Cộng tiền tay khi người dùng đã chuyển nhưng yêu cầu nạp quá hạn. Người dùng được báo mỗi lần cộng
+          hoặc trừ, kèm lý do bạn ghi.
         </p>
-        <form className="config-form" onSubmit={adjust}>
-          <label>
-            Số tiền (VND) <input name="amount" inputMode="numeric" maxLength={13} required placeholder="Ví dụ: 500000" />
-          </label>
-          <label>
-            Ghi chú <input name="note" maxLength={200} placeholder="Ví dụ: Chuyển khoản Vietcombank 16/12" />
-          </label>
-          <div>
-            <button value="deposit">Cộng tiền</button>{" "}
-            <button className="secondary" value="withdrawal">
-              Ghi nhận rút
-            </button>
-          </div>
-        </form>
+        <div className="visitor-row-actions">
+          <WalletButtons username={data.username} balance={data.wallet.balance} run={run} done={reload} />
+        </div>
         <Table
           columns={["Thời gian", "Loại", "Số tiền", "Ghi chú"]}
           empty="Chưa có giao dịch."
@@ -543,7 +541,7 @@ export function Wallets() {
       {tab === "balances" && (
       <Panel title="Số dư ví chợ">
         <Table
-          columns={["Tài khoản", "Số dư", "Đang giữ bảo hành", "Người bán"]}
+          columns={["Tài khoản", "Số dư", "Đang giữ bảo hành", "Người bán", ""]}
           empty="Chưa có tài khoản người dùng."
           kind="balances"
           rows={data.balances.map((row) => [
@@ -580,6 +578,9 @@ export function Wallets() {
                 {row.trusted ? "Bỏ tin tưởng" : "Tin tưởng"}
               </button>
             </>,
+            <div className="visitor-row-actions">
+              <WalletButtons username={row.username} balance={row.balance} run={run} done={reload} />
+            </div>,
           ])}
         />
       </Panel>
