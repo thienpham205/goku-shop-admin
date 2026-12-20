@@ -24,6 +24,7 @@ export async function request<T = unknown>(method: string, path: string, body?: 
   const data = response.headers.get("content-type")?.includes("json") ? await response.json() : null;
   if (!response.ok) {
     if (response.status === 401 && path !== "/login") window.dispatchEvent(new Event("session-expired"));
+    if (response.status === 402) window.dispatchEvent(new Event("fee-due"));
     throw new ApiError(typeof data?.detail === "string" ? data.detail : "Máy chủ chưa xử lý được yêu cầu.", response.status);
   }
   return data as T;

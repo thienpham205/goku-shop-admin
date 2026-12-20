@@ -827,6 +827,7 @@ export type Deposit = {
   tone: string;
   note: string;
   created: number;
+  fee?: boolean; // paid for using the web, not into the wallet
 };
 
 export type Withdrawal = Deposit & { address: string };
@@ -887,7 +888,7 @@ function Balance({ wallet, reload, done }: { wallet: WalletData; reload: () => v
 }
 
 /** A QR code drawn as SVG squares, so the address never leaves this page. */
-function Qr({ text }: { text: string }) {
+export function Qr({ text }: { text: string }) {
   const code = qrcode(0, "M");
   code.addData(text);
   code.make();
@@ -1071,7 +1072,7 @@ function Wallet({ wallet }: { wallet: ReturnType<typeof useApi<WalletData>> }) {
   const { data, error, status, reload } = wallet;
   if (!data) return <Pending error={error} status={status} />;
   const rows = [
-    ...data.deposits.map((row) => ({ ...row, kind: "Nạp", address: "" })),
+    ...data.deposits.map((row) => ({ ...row, kind: row.fee ? "Phí sử dụng" : "Nạp", address: "" })),
     ...data.withdrawals.map((row) => ({ ...row, kind: "Rút" })),
   ].sort((a, b) => b.created - a.created);
   const controls = (

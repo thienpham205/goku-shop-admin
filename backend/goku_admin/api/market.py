@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from app.bot.navigation import BRAND_KEYS, BRANDS, product_brand
-from app.services.market import DEPOSIT_METHODS, DEPOSIT_STATES, LEDGER_KINDS, SOURCE, WITHDRAWAL_STATES
+from app.services.market import DEPOSIT_METHODS, DEPOSIT_STATES, FEE, FEE_DAYS, LEDGER_KINDS, SOURCE, WITHDRAWAL_STATES
 from app.services.payments.binance import ADDRESS, PAY_ID, usdt_label, usdt_units
 from app.services.payments.sepay_orders import BankOrders
 from app.services.shop import HANDMADE
@@ -15,7 +15,7 @@ from app.services.supplier import MARKET_PREFIX, source_ref
 from .common import (
     REVENUE_STATES, check_usdt_floor, fail, marks, own_products, parse_details, parse_name, parse_price, parse_usdt, stock_json,
 )
-from .context import Workspace, shop
+from .context import Workspace, shop, workspace
 
 router = APIRouter()
 
@@ -28,6 +28,10 @@ TXID = {"bep20": re.compile(r"(?:0x)?[0-9a-fA-F]{64}"), "binance_pay": re.compil
 class Deposit(BaseModel):
     method: str = Field(max_length=20)
     amount: str = Field(max_length=40)
+    txid: str = Field(max_length=200)
+
+
+class FeePayment(BaseModel):
     txid: str = Field(max_length=200)
 
 
@@ -67,7 +71,8 @@ def withdrawal_json(row):
 def deposit_json(row):
     return {"id": row["id"], "account": row["account"], "method": row["method"], "method_label": DEPOSIT_METHODS[row["method"]],
             "txid": row["txid"], "usdt": usdt_label(row["usdt_units"]), "amount": row["amount"],
-            "state": row["state"], "state_label": DEPOSIT_STATES[row["state"]], "tone": DEPOSIT_TONES[row["state"]],
+            "state": row["state"], "tone": DEPOSIT_TONES[row["state"]], "fee": bool(row["fee"]),
+            "state_label": "Đã nhận phí" if row["fee"] and row["state"] == "approved" else DEPOSIT_STATES[row["state"]],
             "note": row["note"], "created": row["created"]}
 
 
@@ -319,6 +324,41 @@ def ranking(work: Workspace = Depends(shop)):
         return [dict(row) for row in market.ranking()]
 
 
+def bep20_txid(value):
+    value = value.strip()
+    if not TXID["bep20"].fullmatch(value):
+        fail(400, "TxID chưa đúng định dạng.")
+    return "0x" + value.lower().removeprefix("0x")
+
+
+@router.get("/fee")
+def fee(work: Workspace = Depends(workspace)):
+    """What an account owes for the web, where to send it, and the transfers it has sent for it."""
+    account = work.account.username
+    with work.market() as market:
+        units = market.fee_units()
+        return {"amount": FEE, "days": FEE_DAYS, "usdt": usdt_label(units) if units else "", "bep20": market.deposit_settings()["bep20"],
+                "paid_until": (market.fee(account) or {"paid_until": 0})["paid_until"],
+                "payments": [deposit_json(row) for row in market.deposits(account) if row["fee"]][:5]}
+
+
+@router.post("/fee")
+def pay_fee(body: FeePayment, work: Workspace = Depends(workspace)):
+    """Send the TxID of the fee; the account opens by itself once the transfer is found on the chain."""
+    account, txid = work.account.username, bep20_txid(body.txid)
+    with work.market() as market:
+        if not (market.fee(account) or {}).get("due"):
+            fail(409, "Tài khoản không cần đóng phí lúc này.")
+        units = market.fee_units()
+        if not units:
+            fail(400, "Quản trị viên chưa cấu hình địa chỉ nhận BEP20.")
+        try:
+            market.request_deposit(account, "bep20", txid, units, fee=True)
+        except ValueError as error:
+            fail(400, str(error))
+    return {}
+
+
 @router.post("/market/deposits")
 def deposit(body: Deposit, work: Workspace = Depends(shop)):
     """Send the TxID of a USDT transfer; the operator checks it before the wallet is credited."""
@@ -328,10 +368,10 @@ def deposit(body: Deposit, work: Workspace = Depends(shop)):
         fail(400, "Chọn BEP20 hoặc Binance ID.")
     if not units:
         fail(400, "Nhập số USDT đã chuyển, tối đa 6 chữ số thập phân.")
-    if not TXID[body.method].fullmatch(txid):
-        fail(400, "TxID chưa đúng định dạng." if body.method == "bep20" else "Mã giao dịch Binance chưa đúng định dạng.")
     if body.method == "bep20":
-        txid = "0x" + txid.lower().removeprefix("0x")
+        txid = bep20_txid(txid)
+    elif not TXID[body.method].fullmatch(txid):
+        fail(400, "Mã giao dịch Binance chưa đúng định dạng.")
     with work.market() as market:
         try:
             market.request_deposit(work.account.username, body.method, txid, units)

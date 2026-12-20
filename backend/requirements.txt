@@ -1,3 +1,3 @@
-goku-shop-core @ git+https://github.com/thienpham205/goku-shop-bot.git@f59e8934897a0dfbbd7dc3b29f39fce4a8d68468
+goku-shop-core @ git+https://github.com/thienpham205/goku-shop-bot.git@ccd63bee750c57972abb5547507e3f6367e4e16d
 fastapi==0.115.14
 uvicorn==0.32.1

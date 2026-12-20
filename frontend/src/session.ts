@@ -6,6 +6,7 @@ export type Session = {
   has_shop: boolean;
   shop_name: string;
   bot_username: string;
+  fee_due?: boolean; // the account owes the fee for the web, and can only pay it
   attention: { orders?: number; notifications?: number; deposits?: number; market?: number };
 };
 

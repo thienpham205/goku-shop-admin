@@ -46,6 +46,10 @@ class SourceShown(BaseModel):
     shown: bool
 
 
+class FeeCharged(BaseModel):
+    charged: bool
+
+
 class WalletChange(BaseModel):
     action: str = Field(max_length=12)
     amount: str = Field(max_length=40)
@@ -143,7 +147,8 @@ def check_password(password):
 def users(work: Workspace = Depends(operator)):
     with work.market() as market:
         off = market.source_off()
-        return [entry | {"balance": market.balance(entry["username"]), "source": entry["username"] not in off}
+        return [entry | {"balance": market.balance(entry["username"]), "source": entry["username"] not in off,
+                         "fee": market.fee(entry["username"])}
                 for entry in entries(work)]
 
 
@@ -167,6 +172,7 @@ def user(username: str, work: Workspace = Depends(operator)):
         entry["wallet"] = {"balance": market.balance(username), "history": [
             {"created": row["created"], "kind": ledger_label(row), "delta": row["delta"], "note": row["note"]}
             for row in market.history(username, 30)]}
+        entry["fee"] = market.fee(username)
     return entry
 
 
@@ -199,6 +205,26 @@ def show_source(username: str, body: SourceShown, work: Workspace = Depends(oper
     entry_or_404(work, username)
     with work.market() as market:
         market.show_source(username, body.shown)
+    return {}
+
+
+@router.post("/users/{username}/fee")
+def charge_fee(username: str, body: FeeCharged, work: Workspace = Depends(operator)):
+    """Charge this account for the web: it is closed until the fee is paid, and again each time the paid days run out."""
+    entry_or_404(work, username)
+    with work.market() as market:
+        if body.charged and not market.fee_units():
+            fail(400, "Điền địa chỉ BEP20 và tỷ giá ở Ví chợ › Cấu hình nạp trước khi thu phí.")
+        market.charge_fee(username, body.charged)
+    return {}
+
+
+@router.post("/users/{username}/fee/paid")
+def fee_paid(username: str, work: Workspace = Depends(operator)):
+    """Note a fee that was paid another way, or whose transfer the check refused."""
+    entry_or_404(work, username)
+    with work.market() as market, market.transaction():
+        market.extend_fee(username)
     return {}
 
 

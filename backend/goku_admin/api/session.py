@@ -34,8 +34,11 @@ def session_json(work):
         return {"username": work.account.username, "is_admin": True, "has_shop": False, "shop_name": "GoKu Shop",
                 "bot_username": "", "attention": {"deposits": waiting}}
     name, bot = work.workspace_name()
+    with work.market() as market:
+        fee = market.fee(work.account.username)
+    due = bool(fee and fee["due"])  # the page then only asks for the fee
     return {"username": work.account.username, "is_admin": False, "has_shop": work.has_shop, "shop_name": name,
-            "bot_username": bot, "attention": work.attention()}
+            "bot_username": bot, "attention": {} if due else work.attention(), "fee_due": due}
 
 
 @router.get("/session")

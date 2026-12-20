@@ -5,6 +5,7 @@ import { type ApiError, get, post } from "./api";
 import { Layout } from "./components/Layout";
 import { AskHost, NotFound } from "./components/ui";
 import { BotConfig } from "./pages/BotConfig";
+import { Fee } from "./pages/Fee";
 import { Login } from "./pages/Login";
 import { Market } from "./pages/Market";
 import { Broadcast, Notifications } from "./pages/Messages";
@@ -38,11 +39,13 @@ export function App() {
       if (document.visibilityState === "visible") refresh();
     };
     window.addEventListener("session-expired", expired);
+    window.addEventListener("fee-due", refresh);
     document.addEventListener("visibilitychange", recheck);
     window.addEventListener("focus", recheck);
     const timer = setInterval(recheck, 30_000); // new orders show on the badges without a page change
     return () => {
       window.removeEventListener("session-expired", expired);
+      window.removeEventListener("fee-due", refresh);
       document.removeEventListener("visibilitychange", recheck);
       window.removeEventListener("focus", recheck);
       clearInterval(timer);
@@ -53,7 +56,11 @@ export function App() {
   if (session === null) return <Login onLogin={setSession} />;
   return (
     <SessionContext.Provider value={{ session, refresh, signOut }}>
-      <Layout>{session.is_admin ? <OperatorRoutes /> : session.has_shop ? <ShopRoutes /> : <SetupRoutes />}</Layout>
+      {session.fee_due ? (
+        <Fee />
+      ) : (
+        <Layout>{session.is_admin ? <OperatorRoutes /> : session.has_shop ? <ShopRoutes /> : <SetupRoutes />}</Layout>
+      )}
       <AskHost />
     </SessionContext.Provider>
   );

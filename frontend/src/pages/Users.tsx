@@ -16,6 +16,7 @@ type Entry = {
   state: string;
   tone: string;
   stats: { customers: number; orders: number; revenue: number } | null;
+  fee: { paid_until: number; due: boolean } | null;
 };
 type ListEntry = Entry & { balance: number; source: boolean };
 
@@ -30,6 +31,13 @@ const BotLink = ({ bot }: { bot: string }) =>
 
 const LoginState = ({ entry }: { entry: Entry }) =>
   entry.locked ? <Status text="Đã khóa" tone="attention" /> : <Status text="Hoạt động" tone="success" />;
+
+const FeeState = ({ fee }: { fee: NonNullable<Entry["fee"]> }) => (
+  <>
+    {fee.due ? <Status text={fee.paid_until ? "Hết hạn" : "Chưa đóng"} tone="attention" /> : <Status text="Đã đóng" tone="success" />}{" "}
+    {fee.paid_until > 0 && <small>Đến {dateLabel(fee.paid_until)}</small>}
+  </>
+);
 
 const PasswordField = ({ label }: { label: string }) => (
   <label>
@@ -117,7 +125,7 @@ export function Users() {
           }
         >
           <Table
-            columns={["Tài khoản", "Bot Telegram", "Khách", "Đơn đã thu", "Doanh thu", "Ví chợ", "Nguồn hàng", ""]}
+            columns={["Tài khoản", "Bot Telegram", "Khách", "Đơn đã thu", "Doanh thu", "Ví chợ", "Nguồn hàng", "Thu phí", ""]}
             empty="Chưa có tài khoản người dùng."
             kind="accounts"
             rows={data.map((entry) => [
@@ -150,6 +158,25 @@ export function Users() {
                   )
                 }
               />,
+              <>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={entry.fee !== null}
+                  aria-label={`Thu phí sử dụng của ${entry.username}`}
+                  title={entry.fee ? "Đang thu phí" : "Đang miễn phí"}
+                  onChange={() =>
+                    run(
+                      () => post(`/users/${encodeURIComponent(entry.username)}/fee`, { charged: !entry.fee }),
+                      entry.fee
+                        ? `Đã tắt thu phí của ${entry.username}.`
+                        : `Đã bật thu phí của ${entry.username}: chưa đóng thì web của họ chỉ hiện màn hình đóng phí.`,
+                      reload,
+                    )
+                  }
+                />
+                {entry.fee && <FeeState fee={entry.fee} />}
+              </>,
               <div className="visitor-row-actions">
                 <WalletButtons username={entry.username} balance={entry.balance} run={run} done={reload} />
                 <Link className="outline-button tone-view" to={`/users/${encodeURIComponent(entry.username)}`}>
@@ -226,6 +253,22 @@ export function UserDetail() {
           ]}
         />
       </section>
+      {data.fee && (
+        <Panel title="Phí sử dụng">
+          <p>
+            <FeeState fee={data.fee} />
+          </p>
+          <p>Người dùng tự đóng bằng USDT BEP20 và được mở khi giao dịch khớp. Chỉ bấm nút dưới khi bạn đã nhận tiền theo cách khác.</p>
+          <button
+            onClick={async () => {
+              if ((await ask(`Ghi nhận ${data.username} đã đóng phí và cộng thêm 30 ngày?`, { title: "Phí sử dụng", confirm: "Đã nhận tiền" })) !== null)
+                action("fee/paid", {}, "Đã cộng thêm 30 ngày.");
+            }}
+          >
+            Ghi nhận đã đóng
+          </button>
+        </Panel>
+      )}
       <Panel title="Đặt lại mật khẩu">
         <form className="config-form" onSubmit={resetPassword}>
           <PasswordField label="Mật khẩu mới" />
@@ -477,7 +520,10 @@ export function Wallets() {
           rows={data.deposits.map((row) => [
             dateLabel(row.created),
             <Link to={`/users/${encodeURIComponent(row.account)}`}>{row.account}</Link>,
-            row.method_label,
+            <>
+              {row.method_label}
+              {row.fee && <Status text="Phí sử dụng" tone="progress" />}
+            </>,
             <Txid deposit={row} />,
             <>
               <strong className="number">{row.usdt}</strong>

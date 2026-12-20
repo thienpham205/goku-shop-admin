@@ -133,6 +133,10 @@ def site(request: Request) -> Site:
     return request.app.state.site
 
 
+# what an account that owes the fee for the web may still call
+FEE_FREE = {"/api/session", "/api/fee"}
+
+
 def workspace(request: Request) -> Workspace:
     current = request.app.state.site
     token = session_from_cookie(request.headers.get("cookie", ""))
@@ -140,7 +144,13 @@ def workspace(request: Request) -> Workspace:
     account = current.auth.active(token, used=request.url.path != "/api/session")
     if not account:
         fail(401, "Phiên đăng nhập đã hết. Hãy đăng nhập lại.")
-    return Workspace(current, account, token)
+    work = Workspace(current, account, token)
+    if not account.is_admin and request.url.path not in FEE_FREE:
+        with work.market() as market:
+            fee = market.fee(account.username)
+        if fee and fee["due"]:
+            fail(402, "Tài khoản cần đóng phí để dùng tiếp.")
+    return work
 
 
 def shop(work: Workspace = Depends(workspace)) -> Workspace:

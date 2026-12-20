@@ -402,6 +402,13 @@ form:has(select[name="currency"] option[value="cny"]:checked) .rate-cny { displa
 .login-panel > p:first-child { display: inline-block; padding: 4px 10px; border: var(--border); background: var(--cta); color: var(--ink); font-weight: 800; text-transform: uppercase; letter-spacing: .05em; box-shadow: var(--shadow-sm); }
 .login-panel h1 { margin: 22px 0 22px; font-size: clamp(1.8rem, 5vw, 2.4rem); }
 .login-panel button { width: 100%; }
+.fee-panel { display: grid; gap: 16px; width: min(100%, 560px); }
+.fee-panel > p:first-child { justify-self: start; }
+.fee-panel h1, .fee-panel .notice, .fee-panel .language-switch { margin: 0; }
+.fee-panel button { width: 100%; justify-content: center; text-align: center; }
+.fee-payments { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.fee-payments li { display: grid; gap: 3px; padding: 10px 12px; border: 2px solid var(--line); }
+.fee-payments span:first-child { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .sidebar-actions { display: grid; gap: 10px; margin-top: auto; }
 .language-switch { display: flex; }
 .language-switch button { flex: 1; width: auto; min-height: 0; padding: 6px 10px; background: var(--surface); box-shadow: none; font-size: .78rem; white-space: nowrap; }

@@ -56,7 +56,11 @@ def check_bep20(deposit, address):
     if not received:
         return verdict("mismatch", f"Giao dịch không chuyển USDT BEP20 tới địa chỉ {address}.", facts[2:])
     if units < deposit["usdt_units"]:
-        return verdict("mismatch", "Số USDT nhận được ít hơn số người dùng khai.", facts)
+        return verdict("mismatch", f"Chỉ nhận được {usdt_label(units)}, phí là {usdt_label(deposit['usdt_units'])}." if deposit["fee"]
+                       else "Số USDT nhận được ít hơn số người dùng khai.", facts)
+    # The address is public: an older transfer, maybe someone else's, must not pay a fee asked for today.
+    if deposit["fee"] and int(block["timestamp"], 16) < deposit["created"] - 86400:
+        return verdict("mismatch", "Giao dịch đã quá 24 giờ. Liên hệ quản trị viên nếu đây là tiền bạn vừa đóng phí.", facts)
     if confirmations < CONFIRMATIONS:
         return verdict("unknown", f"Đã nhận đủ nhưng mới có {confirmations} xác nhận, đợi thêm rồi kiểm tra lại.", facts)
     return verdict("match", "Khớp: USDT đã về địa chỉ nhận, đủ số tiền người dùng khai.", facts)

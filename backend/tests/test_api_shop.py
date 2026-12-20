@@ -14,6 +14,7 @@ from goku_admin import deposit_check
 from goku_admin.auth import password_hash
 from goku_admin.api import broadcasts as broadcasts_api, orders as orders_api, users as users_api
 from goku_admin.api.context import Workspace
+from goku_admin.tenant_worker import approve_deposits
 
 from .support import ShopTestCase
 
@@ -851,6 +852,66 @@ class ShopApiTests(ShopTestCase):
         self.assertTrue(next(row for row in self.get("/api/wallets")["balances"] if row["username"] == "ctv1")["trusted"])
         self.post("/api/wallets/holds/release", {}, expected=400)
         self.assertEqual(self.post("/api/wallets/holds/release", {"seller": "ctv1"})["released"], 0)
+
+    def test_an_account_charged_for_the_web_is_closed_until_its_transfer_is_found(self):
+        operator, address = self.new_client(), "0x" + "12" * 20
+        self.login("fixture", "fixture-password", client=operator)
+        charge = lambda charged, **options: self.post("/api/users/owner/fee", {"charged": charged}, client=operator, **options)
+        charge(True, expected=400)  # nowhere to send the fee yet
+        self.call("PUT", "/api/wallets/settings", {"bep20": address, "binance_pay": "", "rate": "26000"}, client=operator)
+        self.post("/api/users/owner/fee", {"charged": False}, expected=404)  # only the admin
+        self.post("/api/users/owner/fee/paid", expected=404)
+        self.post("/api/fee", {"txid": "ab" * 32}, expected=409)  # not charged
+        self.assertFalse(self.get("/api/session")["fee_due"])
+
+        charge(True)
+        session = self.get("/api/session")
+        self.assertEqual((session["fee_due"], session["attention"]), (True, {}))
+        for method, path in (("GET", "/api/products"), ("GET", "/api/bot"), ("GET", "/api/market/wallet"), ("GET", "/api/security"),
+                             ("POST", "/api/market/deposits"), ("POST", "/api/security/logout-others")):
+            self.call(method, path, {} if method == "POST" else None, expected=402)
+        self.assertEqual(self.get("/api/users", client=operator)[0]["fee"], {"paid_until": 0, "due": True})  # the admin is never closed
+        fee = self.get("/api/fee")
+        self.assertEqual((fee["amount"], fee["days"], fee["usdt"], fee["bep20"], fee["payments"]), (200_000, 30, "7.7 USDT", address, []))
+        self.post("/api/fee", {"txid": "0x12"}, expected=400)
+        self.assertEqual(self.login("owner", "owner-password").json()["fee_due"], True)  # signing in again does not open it
+
+        now = int(time.time())
+        def chain(units, stamp=now, blocks="0x30"):
+            log = {"address": deposit_check.USDT_BEP20, "data": hex(units * deposit_check.WEI_PER_UNIT),
+                   "topics": [deposit_check.TRANSFER, "0x" + "0" * 24 + "99" * 20, "0x" + "0" * 24 + address[2:]]}
+            answers = {"eth_getTransactionReceipt": {"status": "0x1", "blockNumber": "0x10", "logs": [log]}, "eth_blockNumber": blocks,
+                       "eth_getBlockByNumber": {"timestamp": hex(stamp)}}
+            with patch.object(deposit_check, "rpc", side_effect=lambda method, *_: answers[method]):
+                approve_deposits(self.registry.root)
+            return self.get("/api/fee")["payments"][0]["state"], self.get("/api/session")["fee_due"]
+        self.post("/api/fee", {"txid": "AB" * 32})
+        self.post("/api/fee", {"txid": "0x" + "ab" * 32}, expected=400)  # the same transfer again
+        self.assertEqual(self.get("/api/session", client=operator)["attention"], {"deposits": 1})
+        self.assertEqual(chain(7_700_000, blocks="0x11"), ("pending", True))  # too few confirmations yet
+        self.assertEqual(chain(7_690_000), ("rejected", True))  # a cent short
+        self.post("/api/fee", {"txid": "ab" * 32})
+        self.assertEqual(chain(7_700_000, now - 2 * 86400), ("rejected", True))  # an old transfer to the same address
+        self.post("/api/fee", {"txid": "ab" * 32})
+        self.assertEqual(chain(7_700_000), ("approved", False))
+        self.get("/api/products")
+        self.post("/api/fee", {"txid": "cd" * 32}, expected=409)
+        wallet = self.get("/api/market/wallet")
+        self.assertEqual((wallet["balance"], wallet["history"]), (0, []))  # the fee is not wallet money
+        self.assertEqual((wallet["deposits"][0]["fee"], wallet["deposits"][0]["state_label"]), (True, "Đã nhận phí"))
+        paid_until = self.get("/api/users/owner", client=operator)["fee"]["paid_until"]
+        self.assertAlmostEqual(paid_until, now + 30 * 86400, delta=10)
+
+        with closing(Market(self.registry.root / "market.sqlite3")) as market, market.db:  # the days run out
+            market.db.execute("UPDATE fees SET paid_until=?", (now - 1,))
+        self.get("/api/products", expected=402)
+        self.post("/api/users/owner/fee/paid", client=operator)
+        self.get("/api/products")
+        with closing(Market(self.registry.root / "market.sqlite3")) as market, market.db:
+            market.db.execute("UPDATE fees SET paid_until=?", (now - 1,))
+        self.get("/api/products", expected=402)
+        charge(False)
+        self.get("/api/products")
 
     def test_operator_checks_a_deposit_txid_before_approving(self):
         self.login("fixture", "fixture-password")
