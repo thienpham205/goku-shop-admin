@@ -375,7 +375,7 @@ function ResellDialog({ listing, close }: { listing: Listing; close: (saved: boo
           <Switch
             name="auto"
             label="Tự động cập nhật sản phẩm chợ"
-            help={auto ? "Bot dùng tên và mô tả người bán đang đặt, kể cả khi họ sửa sau này." : "Bot giữ tên và mô tả bạn nhập ở trên."}
+            help={auto ? "Bot dùng tên và mô tả người bán đang đặt, kể cả khi họ sửa sau này." : "Bot giữ phần bạn sửa ở trên; phần để nguyên vẫn theo người bán."}
             checked={auto}
             onChange={setAuto}
           />
@@ -643,7 +643,7 @@ function ResaleDialog({ listing, close }: { listing: Resale; close: (saved: bool
           <Switch
             name="auto"
             label="Tự động cập nhật sản phẩm chợ"
-            help={auto ? "Bot dùng tên và mô tả người bán đang đặt, kể cả khi họ sửa sau này." : "Bot giữ tên và mô tả bạn nhập dưới đây."}
+            help={auto ? "Bot dùng tên và mô tả người bán đang đặt, kể cả khi họ sửa sau này." : "Bot giữ phần bạn sửa ở dưới; phần để nguyên vẫn theo người bán."}
             checked={auto}
             onChange={setAuto}
           />
