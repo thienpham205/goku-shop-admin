@@ -277,7 +277,7 @@ class ShopApiTests(ShopTestCase):
     def test_each_other_source_has_its_key_balance_and_catalog(self):
         self.get("/api/sources", expected=404)  # only the operator
         self.login("fixture", "fixture-password")
-        self.assertEqual(len(self.get("/api/sources")), 8)
+        self.assertEqual(len(self.get("/api/sources")), 9)
         self.get("/api/sources/nope", expected=404)
         self.call("PUT", "/api/sources/sson", {"key": "has space in it"}, expected=400)
         self.call("PUT", "/api/wallets/settings", {"bep20": "0x" + "12" * 20, "binance_pay": "", "rate": "25000"})

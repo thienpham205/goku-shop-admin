@@ -1465,6 +1465,7 @@
   "Đơn Vexoran {0} ở trạng thái {1}: cần đối soát.": "The Vexoran order {0} has the status {1}: it needs reconciling.",
   "Đơn chipiti {0} ở trạng thái {1}: cần đối soát.": "The chipiti order {0} has the status {1}: it needs reconciling.",
   "Đơn Silvex-AI ở trạng thái {0}: cần đối soát.": "The Silvex-AI order has the status {0}: it needs reconciling.",
+  "Đơn Mailaobing ở trạng thái {0}: cần đối soát.": "The Mailaobing order has the status {0}: it needs reconciling.",
   "Nguồn trả về HTTP {0}: chưa biết đơn đã tạo hay chưa.": "The source returned HTTP {0}: it is not known whether the order was created.",
   "Nguồn không còn thấy đơn.": "The source no longer shows the order.",
   "Nguồn không trả về danh sách sản phẩm.": "The source did not return a product list.",
