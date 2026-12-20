@@ -4,8 +4,8 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from "reac
 import { del, post, put, query, useApi } from "../api";
 import { BrandChips } from "../components/BrandChips";
 import { BrandMark } from "../components/BrandMark";
-import { ask, Details, Icon, Metric, Metrics, Notice, PageHeading, Pager, Panel, Pending, Status, Table, useModal, useNotice } from "../components/ui";
-import { botUsdt, dateLabel, formValues, group, searchText, sellerLabel, stock, vnd } from "../format";
+import { ask, Details, Icon, Metric, Metrics, Notice, PageHeading, Pager, Panel, Pending, SellerName, Status, Table, useModal, useNotice } from "../components/ui";
+import { botUsdt, dateLabel, formValues, group, searchText, stock, vnd } from "../format";
 
 export type Product = {
   ref: string;
@@ -66,9 +66,6 @@ const tierLabel = (tier: Tier) =>
       : `Mua từ ${tier.min} giá ${vnd(tier.price ?? 0)}`;
 
 const PAGE = 50;
-
-const sourceLabel = (product: Product) =>
-  product.source === "own" ? "Hàng của shop" : product.source === "market" ? `Chợ · ${sellerLabel(product.bot)}` : product.brand;
 
 export function Products() {
   const { data, error, status, reload } = useApi<{
@@ -147,9 +144,11 @@ export function Products() {
           <BrandMark label={product.brand} /> <strong>{product.name}</strong>
         </span>
         {product.source === "market" ? (
-          <span className="tag source-market">Nguồn: {sellerLabel(product.bot)}</span>
+          <span className="tag source-market">
+            Nguồn: <SellerName bot={product.bot} />
+          </span>
         ) : (
-          <span className={`tag source-${product.source}`}>{sourceLabel(product)}</span>
+          <span className={`tag source-${product.source}`}>{product.source === "own" ? "Hàng của shop" : product.brand}</span>
         )}
         {product.promotions.length > 0 && (
           <button type="button" className="tag source-own" title={product.promotions.map(tierLabel).join("\n")} onClick={() => setOpen({ kind: "promotions", product })}>
@@ -856,7 +855,18 @@ export function ProductDetail() {
   };
 
   const fields: [string, ReactNode][] = [
-    ["Nguồn", own ? "Hàng của shop" : market ? `Chợ · ${sellerLabel(market.bot)}` : "Nguồn hàng"],
+    [
+      "Nguồn",
+      own ? (
+        "Hàng của shop"
+      ) : market ? (
+        <>
+          Chợ · <SellerName bot={market.bot} />
+        </>
+      ) : (
+        "Nguồn hàng"
+      ),
+    ],
     ["Thương hiệu", data.brand],
   ];
   if (market) fields.push(["Giá chợ", vnd(market.price)], ["Giá tối thiểu treo", vnd(market.min_price)]);

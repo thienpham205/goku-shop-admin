@@ -7,7 +7,7 @@ import { CategoryInput, TextInputs, UsdtInput } from "./Products";
 import { Chart, Select } from "./Revenue";
 import { BrandChips } from "../components/BrandChips";
 import { BrandMark } from "../components/BrandMark";
-import { ask, Details, Icon, Metric, Metrics, Notice, PageHeading, Panel, Pending, Status, Table, Tabs, useModal, useNotice } from "../components/ui";
+import { ask, Details, Icon, Metric, Metrics, Notice, PageHeading, Panel, Pending, SellerName, Status, Table, Tabs, useModal, useNotice } from "../components/ui";
 import { botUsdt, dateLabel, formValues, searchText, sellerLabel, stock, vnd } from "../format";
 import { useSession } from "../session";
 
@@ -155,7 +155,7 @@ async function dropResale(listing: Listing & { display_name?: string }, run: Run
       <p>Bạn có chắc muốn gỡ sản phẩm này khỏi gian hàng của mình?</p>
       <div className="dialog-box">
         <span>
-          Người bán: <strong>{sellerLabel(listing.bot)}</strong>
+          Người bán: <strong><SellerName bot={listing.bot} /></strong>
         </span>
         <small>Sản phẩm sẽ được gỡ khỏi bot và trang Sản phẩm của bạn, không ảnh hưởng sản phẩm gốc trên chợ.</small>
       </div>
@@ -271,7 +271,7 @@ function Browse({ run }: { run: Run }) {
         kind="market"
         rows={rows.map((listing, index) => [
           index + 1,
-          listing.source ? <strong>{sellerLabel(listing.bot)}</strong> : <Seller bot={listing.bot} sold={listing.seller_sold} />,
+          listing.source ? <strong><SellerName bot={listing.bot} /></strong> : <Seller bot={listing.bot} sold={listing.seller_sold} />,
           <>
             <KindTag listing={listing} /> <BrandMark label={listing.brand} /> <strong>{listing.name}</strong>
             {listing.description && <small>{listing.description.slice(0, 300)}</small>}
@@ -334,7 +334,7 @@ function ResellDialog({ listing, close }: { listing: Listing; close: (saved: boo
         <p className="context">Nhập giá muốn treo trên bot của bạn sau khi lấy sản phẩm này xuống treo.</p>
         <div className="dialog-box">
           <span>
-            Người bán: <strong>{sellerLabel(listing.bot)}</strong>
+            Người bán: <strong><SellerName bot={listing.bot} /></strong>
           </span>
           <span>
             Giá chợ (ví chợ trả): <strong>{vnd(listing.price)}</strong> · Giá tối thiểu treo: <strong>{vnd(listing.min_price)}</strong>
@@ -630,7 +630,7 @@ function ResaleDialog({ listing, close }: { listing: Resale; close: (saved: bool
           <div>
             <h2 id="resale-title">Chỉnh sửa sản phẩm treo</h2>
             <small>
-              Nguồn: {sellerLabel(listing.bot)} · {listing.name}
+              Nguồn: <SellerName bot={listing.bot} /> · {listing.name}
             </small>
           </div>
           <button type="button" className="secondary" aria-label="Đóng" onClick={() => dialog.current?.close()}>
@@ -739,7 +739,7 @@ function Reselling({ run }: { run: Run }) {
                 <KindTag listing={listing} /> <BrandMark label={listing.brand} /> <strong>{listing.display_name}</strong>
                 {listing.display_name !== listing.name && <small>Tên người bán: {listing.name}</small>}
               </>,
-              <span className="tag">{sellerLabel(listing.bot)}</span>,
+              <span className="tag"><SellerName bot={listing.bot} /></span>,
               <>
                 <span className="number">{vnd(listing.price)}</span>
                 <small>↓ {vnd(sale)}</small>
@@ -1171,7 +1171,7 @@ export function Holds({ run, sold = false }: { run: Run; sold?: boolean }) {
         <p>
           {group ? (
             <>
-              Release {count} đơn đang hold của <strong>{sellerLabel(row.bot)}</strong>?
+              Release {count} đơn đang hold của <strong><SellerName bot={row.bot} /></strong>?
             </>
           ) : (
             <>
@@ -1247,7 +1247,7 @@ export function Holds({ run, sold = false }: { run: Run; sold?: boolean }) {
           index + 1,
           <code>{row.code}</code>,
           row.name,
-          sellerLabel(row.bot),
+          <SellerName bot={row.bot} />,
           ...(sold ? [sellerLabel(row.buyer_bot)] : []),
           row.quantity,
           <span className="number">{vnd(row.cost)}</span>,

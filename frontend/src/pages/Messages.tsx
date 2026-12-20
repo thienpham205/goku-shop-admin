@@ -2,8 +2,8 @@ import { type FormEvent, type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { post, useApi } from "../api";
-import { Details, Icon, Notice, PageHeading, Panel, Pending, Status, Table, useModal, useNotice } from "../components/ui";
-import { dateLabel, group, sellerLabel } from "../format";
+import { Details, Icon, Notice, PageHeading, Panel, Pending, SellerName, Status, Table, useModal, useNotice } from "../components/ui";
+import { dateLabel, group } from "../format";
 
 const BROADCAST_STATES: Record<string, [string, string]> = {
   sending: ["Đang gửi", "progress"],
@@ -261,7 +261,9 @@ function ChangeDialog({ event, action, close }: { event: Event; action: ReactNod
         </div>
         <div className="dialog-box">
           <strong>{event.title}</strong>
-          <small>Seller gốc: {sellerLabel(event.seller)}</small>
+          <small>
+            Seller gốc: <SellerName bot={event.seller} />
+          </small>
         </div>
         <Table
           columns={["Nội dung", "Trước", "Sau"]}

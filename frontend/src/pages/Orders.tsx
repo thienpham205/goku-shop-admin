@@ -1,9 +1,9 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { post, query, useApi } from "../api";
 import { Holds } from "./Market";
-import { ask, Customer, Details, Icon, Metric, Metrics, Notice, PageHeading, Pager, Panel, Pending, Status, Table, Tabs, useNotice } from "../components/ui";
+import { ask, Customer, Details, Icon, Metric, Metrics, Notice, PageHeading, Pager, Panel, Pending, SellerName, Status, Table, Tabs, useNotice } from "../components/ui";
 import { dateLabel, formValues, optionalVnd, sellerLabel, vnd } from "../format";
 import { useSession } from "../session";
 
@@ -32,10 +32,17 @@ type Order = {
   cancel_requested: boolean;
   delivery: string;
   delivered_at: number | null;
-  /** The market seller's bot when the shop resold another seller's product. */
-  seller: string;
+  /** The market seller's bot when the shop resold another seller's product: "" for the admin's source, null for other products. */
+  seller: string | null;
 };
 type Counts = { waiting: number; warranty: number };
+
+const MarketSeller = ({ bot }: { bot: string | null }) =>
+  bot !== null && (
+    <small>
+      Hàng chợ · Seller: <SellerName bot={bot} />
+    </small>
+  );
 
 const PAGE_SIZES = [40, 100, 200, 500];
 const LIST_VIEWS = ["", "preorder", "waiting"];
@@ -190,7 +197,7 @@ function OrderList({ view }: { view: string }) {
       {order.title}
       {order.manual && <span className="tag source-own">Tài khoản không có sẵn</span>}
       <Inputs lines={order.inputs} />
-      {order.seller && <small>Hàng chợ · Seller: {sellerLabel(order.seller)}</small>}
+      <MarketSeller bot={order.seller} />
     </>,
     order.quantity,
     <>
@@ -341,7 +348,7 @@ function MarketTrades() {
           return [
             index + 1,
             <code>{row.code}</code>,
-            sellerLabel(row.seller_bot),
+            <SellerName bot={row.seller_bot} />,
             sellerLabel(row.buyer_bot),
             <>
               {row.name}
@@ -405,6 +412,7 @@ export function OrderDetail() {
                 <Inputs lines={data.inputs} />
               </>,
             ],
+            ...(data.seller === null ? [] : [["Người bán", <SellerName bot={data.seller} />] as [string, ReactNode]]),
             ["Số lượng", data.quantity],
             ["Trạng thái", <Status text={data.state_label} tone={data.tone} />],
             ["Tổng đơn", optionalVnd(data.amount)],
@@ -494,7 +502,7 @@ type WarrantyRow = {
   order: string;
   title: string;
   inputs: string[];
-  seller: string;
+  seller: string | null;
   delivery: string;
   customer: CustomerData;
   note: string;
@@ -601,7 +609,7 @@ export function Warranty() {
             </Link>,
             <>
               {row.title}
-              {row.seller && <small>Seller gốc: {sellerLabel(row.seller)}</small>}
+              <MarketSeller bot={row.seller} />
             </>,
             <>
               <Inputs lines={row.inputs} />

@@ -5,6 +5,19 @@ import { language } from "../i18n";
 
 export type NoticeState = { text: string; error?: boolean } | null;
 
+/** Who a market listing comes from; the admin's source comes with the Telegram account to write to about a problem. */
+export const SellerName = ({ bot }: { bot: string }) =>
+  bot ? (
+    <>@{bot}</>
+  ) : (
+    <>
+      Nguồn hàng ·{" "}
+      <a className="seller-contact" href="https://t.me/Yumiko337" target="_blank" rel="noopener noreferrer">
+        @Yumiko337
+      </a>
+    </>
+  );
+
 export const Icon = ({ name }: { name: string }) => <span className={`icon icon-${name}`} aria-hidden="true" />;
 
 export function PageHeading({ title, children }: { title: ReactNode; children?: ReactNode }) {

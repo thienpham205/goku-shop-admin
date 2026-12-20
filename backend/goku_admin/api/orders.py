@@ -178,12 +178,12 @@ def orders(work: Workspace = Depends(shop), view: str = "", q: str = "", state: 
             found = db.execute("SELECT display_name FROM bot_customers WHERE user_id=?", (int(buyer),)).fetchone()
             customer = {"buyer": int(buyer), "name": found["display_name"] if found else "", "known": found is not None}
         facts = market_facts(work, db, rows)
-        return {"rows": [with_market(entry_json(row), row, facts) | {"seller": sellers.get(row["product_id"], "")} for row in rows], "more": more, "total": total, "fulfilled": done,
+        return {"rows": [with_market(entry_json(row), row, facts) | {"seller": sellers.get(row["product_id"])} for row in rows], "more": more, "total": total, "fulfilled": done,
                 "review": review, "states": states, "counts": tab_counts(db), "customer": customer}
 
 
 def market_sellers(work, preorders):
-    """({market product id: its seller's bot}, market product ids whose seller hands them over by hand, when asked)."""
+    """({market product id: its seller's bot, "" for the admin's source}, market product ids whose seller hands them over by hand, when asked)."""
     with work.market() as market:
         sellers = {MARKET_PREFIX + str(listing["id"]): listing["bot"] for listing in market.listings()}
         manual = [MARKET_PREFIX + str(listing["id"]) for listing in market.resold(work.account.username)
@@ -235,7 +235,8 @@ def order(code: str, work: Workspace = Depends(shop)):
     with work.store() as store:
         row = order_or_404(store.db, code)
         facts = market_facts(work, store.db, [row])
-    return with_market(order_json(row), row, facts) | {"transaction_id": row["transaction_id"] or "", "provider_code": row["provider_code"] or "",
+    return with_market(order_json(row), row, facts) | {"seller": market_sellers(work, False)[0].get(row["product_id"]),
+                              "transaction_id": row["transaction_id"] or "", "provider_code": row["provider_code"] or "",
                               "delivery": row["delivery"] if row["state"] == "fulfilled" else "",
                               "notified": bool(row["notified"])}
 
@@ -292,7 +293,7 @@ def warranty(work: Workspace = Depends(shop), state: str = "open"):
                       "outcome": WARRANTY_OUTCOMES.get(row["outcome"], "Đã xử lý"),
                       "refundable": row["order_state"] == "fulfilled" and bool(row["paid"]), "paid": row["paid"] or 0,
                       "paid_label": money_label(row["paid"] or 0, row["currency"]),
-                      "seller": sellers.get(row["product_id"], ""), "own_stock": (row["product_id"] or "").startswith(OWN_PREFIX)} for row in rows],
+                      "seller": sellers.get(row["product_id"]), "own_stock": (row["product_id"] or "").startswith(OWN_PREFIX)} for row in rows],
             "open": counts.get("open", 0), "resolved": counts.get("resolved", 0), "counts": tabs}
 
 

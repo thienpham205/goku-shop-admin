@@ -381,6 +381,15 @@ class ShopApiTests(ShopTestCase):
         self.orders.apply_cancellations()
         refunds = self.get("/api/tools/refunds?q=g%C3%B3i+gpt")
         self.assertEqual([(row["amount"], row["customer"]["username"]) for row in refunds], [(40_000, "nguyen_an")])
+        # An order tells the admin's source ("", the web shows who to contact) from goods that are not of the market (None).
+        self.orders.db.execute("""INSERT INTO bank_orders (code, buyer, product_id, title, amount, cost, created, state, delivery)
+                                  VALUES ('TMS0000000000B2', 200, ?, 'Gói GPT', 55000, 0, 1, 'fulfilled', 'acc|pw')""",
+                               (MARKET_PREFIX + str(listing["id"]),))
+        self.orders.db.commit()
+        self.assertEqual([row["seller"] for row in self.get("/api/orders")["rows"] if not row["entry"]], [None, ""])
+        self.assertEqual(self.get("/api/orders/TMS0000000000B2")["seller"], "")
+        self.store.create_warranty("TMS0000000000B2", 200, "Lỗi")
+        self.assertEqual(self.get("/api/warranty")["rows"][0]["seller"], "")
 
     def test_own_stock_products_can_be_added_restocked_and_removed(self):
         self.assertIn("Canva", self.get("/api/categories"))

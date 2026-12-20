@@ -555,6 +555,7 @@ button.tag:hover { transform: none; box-shadow: none; text-decoration: underline
 
 /* Market: seller ranks, help buttons, reseller pills and the pie chart */
 .market-help { display: flex; justify-content: flex-end; gap: 8px; margin: -8px 0 12px; }
+.seller-contact, .table-market button { white-space: nowrap; }
 .seller-rank { display: grid; gap: 4px; justify-items: start; }
 .tag.tier-silver { background: #e8e8e8; }
 .tag.tier-gold { background: #ffe08a; }
