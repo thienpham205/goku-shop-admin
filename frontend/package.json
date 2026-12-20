@@ -4,8 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
-    "check": "tsc"
+    "build": "npm run check && vite build",
+    "check": "tsc && node scripts/check-english.mjs"
   },
   "dependencies": {
     "qrcode-generator": "^2.0.4",

@@ -6,6 +6,7 @@ import { BrandMark } from "../components/BrandMark";
 import { post, put, query, useApi } from "../api";
 import { Icon, Metric, Metrics, Notice, PageHeading, Panel, Pending, Status, Table, Tabs, useNotice } from "../components/ui";
 import { dateLabel, formValues, group, optionalVnd, searchText, vnd } from "../format";
+import { tr } from "../i18n";
 
 type Run = ReturnType<typeof useNotice>["run"];
 
@@ -187,7 +188,7 @@ function SourceTable({ items, tab, currency, run, reload }: { items: Item[]; tab
             {item.hidden ? <Status text="Đang ẩn" tone="attention" /> : <Status text="Đang hiện" tone="success" />}
             <button
               className="outline-button"
-              aria-label={`${item.hidden ? "Hiện" : "Ẩn"} ${item.name}`}
+              aria-label={`${tr(item.hidden ? "Hiện" : "Ẩn")} ${item.name}`}
               onClick={() =>
                 run(
                   () => put(`/wallets/source/${item.id}/visibility`, { hidden: !item.hidden }),

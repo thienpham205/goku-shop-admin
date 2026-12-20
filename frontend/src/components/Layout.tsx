@@ -1,6 +1,8 @@
 import { type ReactNode, useEffect } from "react";
 import { Link, useLocation } from "react-router-dom";
 
+import { tr } from "../i18n";
+import { LanguageSwitch } from "../i18n/LanguageSwitch";
 import { useSession } from "../session";
 import { Icon } from "./ui";
 
@@ -40,7 +42,7 @@ export function Layout({ children }: { children: ReactNode }) {
   const title = navigation.find(([path]) => path === active)?.[1] ?? "Quản trị";
 
   useEffect(() => {
-    document.title = `${title} · ${session.shop_name}`;
+    document.title = `${tr(title)} · ${session.shop_name}`;
   }, [title, session.shop_name]);
   // Badge counts change as orders come in; read them again on every page change.
   useEffect(refresh, [location.pathname, refresh]);
@@ -71,7 +73,7 @@ export function Layout({ children }: { children: ReactNode }) {
                   <Icon name={icon} />
                   {label}
                   {count > 0 && (
-                    <b className="nav-badge" aria-label={`${count} ${badge[1]}`}>
+                    <b className="nav-badge" aria-label={`${count} ${tr(badge[1])}`}>
                       {count}
                     </b>
                   )}
@@ -89,6 +91,7 @@ export function Layout({ children }: { children: ReactNode }) {
                 <b aria-hidden="true">↗</b>
               </a>
             )}
+            <LanguageSwitch />
             <div className="logout">
               <button onClick={signOut}>Đăng xuất</button>
             </div>

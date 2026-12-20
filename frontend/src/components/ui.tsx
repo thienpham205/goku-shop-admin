@@ -1,6 +1,8 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 
+import { language } from "../i18n";
+
 export type NoticeState = { text: string; error?: boolean } | null;
 
 export const Icon = ({ name }: { name: string }) => <span className={`icon icon-${name}`} aria-hidden="true" />;
@@ -132,7 +134,10 @@ export function Pager({ page, more, to }: { page: number; more: boolean; to: (pa
   return (
     <div className="pager">
       {page > 1 && <Link to={to(page - 1)}>Trang trước</Link>} {more && <Link to={to(page + 1)}>Trang sau</Link>}
-      <span className="muted">Trang {page}</span>
+      <span className="muted">
+        {/* Not a dictionary entry: Trang is also a common first name. */}
+        {language === "en" ? "Page" : "Trang"} {page}
+      </span>
     </div>
   );
 }

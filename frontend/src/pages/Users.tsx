@@ -194,7 +194,7 @@ export function UserDetail() {
       <Link className="back-link" to="/">
         ← Người dùng
       </Link>
-      <PageHeading title={`Tài khoản ${data.username}`} />
+      <PageHeading title={<>Tài khoản {data.username}</>} />
       <Notice notice={notice} />
       <section className="panel">
         <Details

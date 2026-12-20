@@ -3,6 +3,7 @@ import { type FormEvent, useState } from "react";
 import { ApiError, post } from "../api";
 import { Notice, type NoticeState } from "../components/ui";
 import { formValues } from "../format";
+import { LanguageSwitch } from "../i18n/LanguageSwitch";
 import type { Session } from "../session";
 
 export function Login({ onLogin }: { onLogin: (session: Session) => void }) {
@@ -43,6 +44,7 @@ export function Login({ onLogin }: { onLogin: (session: Session) => void }) {
           )}
           <button disabled={busy}>Đăng nhập</button>
         </form>
+        <LanguageSwitch />
       </section>
     </main>
   );

@@ -292,7 +292,7 @@ td small { display: block; padding-top: 3px; }
     text-transform: uppercase;
 }
 td .tag { margin-top: 6px; }
-.status { background: #eee; }
+.status { background: #eee; overflow-wrap: break-word; }
 .status::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; background: currentColor; vertical-align: 1px; }
 .status.success { background: var(--success); }
 .status.attention { background: var(--cta); }
@@ -403,6 +403,12 @@ form:has(select[name="currency"] option[value="cny"]:checked) .rate-cny { displa
 .login-panel h1 { margin: 22px 0 22px; font-size: clamp(1.8rem, 5vw, 2.4rem); }
 .login-panel button { width: 100%; }
 .sidebar-actions { display: grid; gap: 10px; margin-top: auto; }
+.language-switch { display: flex; }
+.language-switch button { flex: 1; width: auto; min-height: 0; padding: 6px 10px; background: var(--surface); box-shadow: none; font-size: .78rem; white-space: nowrap; }
+.language-switch button + button { border-left: 0; }
+.language-switch button:hover { transform: none; }
+.language-switch button[aria-pressed="true"] { background: var(--ink); color: #fff; }
+.login-panel .language-switch { margin-top: 22px; }
 .logout button { width: 100%; background: var(--surface); text-align: left; }
 .logout button:hover { background: var(--primary); color: #fff; }
 .page-limit { display: flex; align-items: center; gap: 6px; white-space: nowrap; font-weight: 800; font-size: .78rem; text-transform: uppercase; }
