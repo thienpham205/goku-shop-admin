@@ -562,6 +562,13 @@ class ShopApiTests(ShopTestCase):
         sales = self.get("/api/settings/sales")
         self.assertEqual((sales["topup_bonus_percent"], sales["topup_bonus_min"], sales["topup_bonus_until"], sales["restock_notice"],
                           sales["referral_percent"], sales["referral_amount"]), ("10", "100000", "2026-12-31", True, "5", "15000"))
+        self.assertFalse(sales["market_notice"])
+        self.call("PUT", "/api/settings/sales", {"market_notice": True, "restock_notice": False})
+        sales = self.get("/api/settings/sales")
+        self.assertEqual((sales["market_notice"], sales["restock_notice"], sales["referral_amount"]), (True, False, "15000"))
+        self.store.create_stock_notice("own:nf", "Netflix", 3)
+        self.assertEqual(self.store.broadcast_work()["added"], 3)
+        self.assertEqual(self.get("/api/broadcasts")["jobs"], [])  # only what the shop wrote is listed
         self.store.remember_customer({"id": 201, "first_name": "Bạn"})
         self.orders.refer(201, 200)
         self.assertEqual([(row["buyer"], row["invited"]) for row in sales["referrers"]], [])

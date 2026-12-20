@@ -33,6 +33,7 @@ class Sales(BaseModel):
     referral_percent: str | None = Field(None, max_length=3)
     referral_amount: str | None = Field(None, max_length=20)
     restock_notice: bool | None = None
+    market_notice: bool | None = None
 
 
 class PasswordChange(BaseModel):
@@ -82,7 +83,7 @@ def sales(work: Workspace = Depends(shop)):
     return {"topup_bonus_percent": values.get("topup_bonus_percent", ""), "topup_bonus_min": values.get("topup_bonus_min", ""),
             "topup_bonus_until": datetime.fromtimestamp(until, VN_TIME).strftime("%Y-%m-%d") if until else "",
             "referral_percent": values.get("referral_percent", ""), "referral_amount": values.get("referral_amount", ""),
-            "restock_notice": values.get("restock_notice") == "1",
+            "restock_notice": values.get("restock_notice") == "1", "market_notice": values.get("market_notice") == "1",
             "bot_username": work.workspace_name()[1], "referrers": [
                 {"buyer": row["buyer"], "name": row["display_name"], "username": row["username"], "invited": row["invited"],
                  "earned": row["earned"]} for row in referrers]}
@@ -111,8 +112,9 @@ def save_sales(body: Sales, work: Workspace = Depends(shop)):
             except ValueError:
                 fail(400, "Ngày hết hạn khuyến mãi chưa đúng.")
             changes["topup_bonus_until"] = int(day.timestamp()) + 86_399  # through the end of that day
-    if body.restock_notice is not None:
-        changes["restock_notice"] = int(body.restock_notice)
+    for key in ("restock_notice", "market_notice"):
+        if (value := getattr(body, key)) is not None:
+            changes[key] = int(value)
     with work.store() as store:
         store.save_settings(changes)
     return {}

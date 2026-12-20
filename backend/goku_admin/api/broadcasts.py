@@ -50,7 +50,8 @@ def broadcasts(work: Workspace = Depends(shop)):
             FROM bot_customers AS c WHERE NOT EXISTS (SELECT 1 FROM bot_blocked AS b WHERE b.user_id=c.user_id)
         """).fetchone()
         jobs = store.db.execute("""
-            SELECT id, text, photo IS NOT NULL AS photo, pin, state, sent, failed, created, bot FROM broadcasts ORDER BY id DESC LIMIT 30
+            SELECT id, text, photo IS NOT NULL AS photo, pin, state, sent, failed, created, bot FROM broadcasts
+            WHERE product_id IS NULL ORDER BY id DESC LIMIT 30 -- new-stock notices would push out what the shop wrote
         """).fetchall()
     return {"audience": {"vn": vn, "global": world if second else 0}, "bots": {"vn": work.workspace_name()[1], "global": second.username if second else ""},
             "jobs": [dict(job) | {"photo": bool(job["photo"]), "pin": bool(job["pin"]), "bot": "global" if job["bot"] == GLOBAL_BOT else "vn"}

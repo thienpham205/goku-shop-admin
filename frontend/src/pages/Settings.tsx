@@ -1,4 +1,4 @@
-import type { FormEvent } from "react";
+import { type FormEvent, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
 import { post, put, useApi } from "../api";
@@ -8,6 +8,7 @@ import { Security } from "./Security";
 
 type Sales = {
   restock_notice: boolean;
+  market_notice: boolean;
   bot_username: string;
   referrers: {
     buyer: number;
@@ -18,62 +19,75 @@ type Sales = {
   }[];
 };
 
-/** New-stock alerts and the customers who invited the most; promotions live on the Products page. */
-function SalesSettings({ run }: { run: ReturnType<typeof useNotice>["run"] }) {
+const STOCK_NOTICES: ["restock_notice" | "market_notice", string, string][] = [
+  ["restock_notice", "Thông báo khi thêm hàng mới", "Khi bật, bot gửi thông báo đến người mua khi bạn thêm hàng mới vào kho sản phẩm."],
+  [
+    "market_notice",
+    "Thông báo thêm hàng từ chợ",
+    "Khi bật, bot tự gửi thông báo đến người mua khi seller gốc trên chợ hoặc Nguồn hàng thêm hàng vào sản phẩm bạn đã lấy về. Mỗi gói của Nguồn hàng báo tối đa 30 phút một lần.",
+  ],
+];
+
+/** Which new stock the bot tells buyers about; each switch saves at once. */
+function StockNotices({ run }: { run: ReturnType<typeof useNotice>["run"] }) {
   const { data, error, status, reload } = useApi<Sales>("/settings/sales");
+  const [saving, setSaving] = useState(false);
   if (!data) return <Pending error={error} status={status} />;
-  const save = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const values = formValues(event.currentTarget);
-    run(
-      () =>
-        put("/settings/sales", {
-          ...values,
-          restock_notice: values.restock_notice === "on",
-        }),
-      "Đã lưu. Bot áp dụng ngay.",
-      reload,
-    );
-  };
   return (
-    <>
-      <Panel title="Báo hàng mới">
-        <form className="config-form" onSubmit={save} key={JSON.stringify(data)}>
-          <p className="context">
-            Khuyến mãi ví và Affiliate (thưởng người giới thiệu) đặt ở trang <Link to="/">Sản phẩm</Link>.
-          </p>
-          <label className="config-checkbox">
-            <input type="checkbox" name="restock_notice" defaultChecked={data.restock_notice} />{" "}
+    <Panel title="Thông báo cho người mua">
+      <div className="config-form">
+        {STOCK_NOTICES.map(([key, label, help]) => (
+          <label key={key} className="switch-row">
             <span>
-              <strong>Báo khách khi có hàng mới</strong>
-              <small>Khi gói tự nhập hoặc gói lấy từ chợ có hàng trở lại, bot gửi một tin cho mọi khách (trừ khách bị chặn).</small>
+              {label}
+              <small>{help}</small>
             </span>
-          </label>
-          <div>
-            <button>Lưu</button>
-          </div>
-        </form>
-      </Panel>
-      <Panel title="Top người giới thiệu">
-        <Table
-          columns={["Khách hàng", "Đã mời", "Đã nhận thưởng"]}
-          empty="Chưa có ai mời được khách."
-          kind="referrers"
-          rows={data.referrers.map((row) => [
-            <Customer
-              customer={{
-                buyer: row.buyer,
-                name: row.name,
-                username: row.username,
-                known: true,
+            <input
+              type="checkbox"
+              role="switch"
+              checked={data[key]}
+              disabled={saving}
+              onChange={async (event) => {
+                const on = event.target.checked;
+                setSaving(true);
+                await run(() => put("/settings/sales", { [key]: on }), on ? "Đã bật. Bot áp dụng ngay." : "Đã tắt. Bot áp dụng ngay.", reload);
+                setSaving(false);
               }}
-            />,
-            group(row.invited),
-            vnd(row.earned),
-          ])}
-        />
-      </Panel>
-    </>
+            />
+          </label>
+        ))}
+      </div>
+    </Panel>
+  );
+}
+
+/** The customers who invited the most; promotions live on the Products page. */
+function SalesSettings() {
+  const { data, error, status } = useApi<Sales>("/settings/sales");
+  if (!data) return <Pending error={error} status={status} />;
+  return (
+    <Panel title="Top người giới thiệu">
+      <p className="context">
+        Khuyến mãi ví và Affiliate (thưởng người giới thiệu) đặt ở trang <Link to="/">Sản phẩm</Link>.
+      </p>
+      <Table
+        columns={["Khách hàng", "Đã mời", "Đã nhận thưởng"]}
+        empty="Chưa có ai mời được khách."
+        kind="referrers"
+        rows={data.referrers.map((row) => [
+          <Customer
+            customer={{
+              buyer: row.buyer,
+              name: row.name,
+              username: row.username,
+              known: true,
+            }}
+          />,
+          group(row.invited),
+          vnd(row.earned),
+        ])}
+      />
+    </Panel>
   );
 }
 
@@ -122,7 +136,7 @@ export function Settings() {
       />
       <Notice notice={notice ?? (data.error ? { text: data.error, error: true } : null)} />
       {tab === "sales" ? (
-        <SalesSettings run={run} />
+        <SalesSettings />
       ) : tab === "account" ? (
         <>
           <Panel title="Đổi mật khẩu">
@@ -146,31 +160,36 @@ export function Settings() {
           </Panel>
           <Security />
         </>
-      ) : !data.available ? (
-        <Panel title="Thông báo">
-          <p>Chưa tìm thấy tệp cấu hình bot.</p>
-        </Panel>
       ) : (
-        <Panel title="Thông báo">
-          <p className="context">
-            Chọn loại thông báo bot nhắn Telegram cho quản trị viên. Mặc định bật tất cả. Bot gửi tới các Telegram ID trong Cấu hình bot › Telegram › Tùy
-            chọn nâng cao.
-          </p>
-          <form className="config-form" onSubmit={saveSwitches} key={JSON.stringify(data.switches)}>
-            {data.switches.map((item) => (
-              <label key={item.key} className="config-checkbox">
-                <input type="checkbox" name={item.key} defaultChecked={item.on} />{" "}
-                <span>
-                  <strong>{item.label}</strong>
-                  <small>{item.help}</small>
-                </span>
-              </label>
-            ))}
-            <div>
-              <button>Lưu cài đặt</button>
-            </div>
-          </form>
-        </Panel>
+        <>
+          {!data.available ? (
+            <Panel title="Thông báo">
+              <p>Chưa tìm thấy tệp cấu hình bot.</p>
+            </Panel>
+          ) : (
+            <Panel title="Thông báo cho quản trị viên">
+              <p className="context">
+                Chọn loại thông báo bot nhắn Telegram cho quản trị viên. Mặc định bật tất cả. Bot gửi tới các Telegram ID trong Cấu hình bot › Telegram › Tùy
+                chọn nâng cao.
+              </p>
+              <form className="config-form" onSubmit={saveSwitches} key={JSON.stringify(data.switches)}>
+                {data.switches.map((item) => (
+                  <label key={item.key} className="config-checkbox">
+                    <input type="checkbox" name={item.key} defaultChecked={item.on} />{" "}
+                    <span>
+                      <strong>{item.label}</strong>
+                      <small>{item.help}</small>
+                    </span>
+                  </label>
+                ))}
+                <div>
+                  <button>Lưu cài đặt</button>
+                </div>
+              </form>
+            </Panel>
+          )}
+          <StockNotices run={run} />
+        </>
       )}
     </>
   );
