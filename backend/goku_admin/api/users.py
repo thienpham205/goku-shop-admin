@@ -42,6 +42,10 @@ class Running(BaseModel):
     enabled: bool
 
 
+class SourceShown(BaseModel):
+    shown: bool
+
+
 class WalletChange(BaseModel):
     action: str = Field(max_length=12)
     amount: str = Field(max_length=40)
@@ -138,7 +142,9 @@ def check_password(password):
 @router.get("/users")
 def users(work: Workspace = Depends(operator)):
     with work.market() as market:
-        return [entry | {"balance": market.balance(entry["username"])} for entry in entries(work)]
+        off = market.source_off()
+        return [entry | {"balance": market.balance(entry["username"]), "source": entry["username"] not in off}
+                for entry in entries(work)]
 
 
 @router.post("/users")
@@ -184,6 +190,15 @@ def run(username: str, body: Running, work: Workspace = Depends(operator)):
     if not entry_or_404(work, username)["managed"]:
         fail(400, "Bot chính chạy bằng dịch vụ trên máy chủ, hoặc người dùng chưa kết nối bot.")
     work.site.tenants.set_enabled(username, body.enabled)
+    return {}
+
+
+@router.post("/users/{username}/source")
+def show_source(username: str, body: SourceShown, work: Workspace = Depends(operator)):
+    """Show this account the source products, or keep them off its market page and out of its bots."""
+    entry_or_404(work, username)
+    with work.market() as market:
+        market.show_source(username, body.shown)
     return {}
 
 

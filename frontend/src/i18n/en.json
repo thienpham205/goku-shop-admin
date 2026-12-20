@@ -1526,5 +1526,10 @@
   "Tự duyệt: {0}": "Approved automatically: {0}",
   "Tự từ chối: {0}": "Declined automatically: {0}",
   "Hết hạn: {0}": "Expired: {0}",
-  "Đổi hướng dẫn sử dụng": "Usage guide changed"
+  "Đổi hướng dẫn sử dụng": "Usage guide changed",
+  "Hiển thị nguồn hàng cho {0}": "Show source goods to {0}",
+  "Đang hiện nguồn hàng": "Source goods shown",
+  "Đang ẩn nguồn hàng": "Source goods hidden",
+  "Đã ẩn nguồn hàng khỏi chợ và bot của {0}.": "Source goods hidden from the market and bots of {0}.",
+  "Đã hiện lại nguồn hàng trên chợ và bot của {0}.": "Source goods shown again on the market and in the bots of {0}."
 }

@@ -140,10 +140,11 @@ def listings(work: Workspace = Depends(shop)):
     account = work.account.username
     with work.market() as market:
         resold = {listing["id"] for listing in market.resold(account)}
+        source = account not in market.source_off()
         sold = dict(market.db.execute("SELECT seller, sum(quantity) FROM trades WHERE state='done' GROUP BY seller").fetchall())
         return [listing_json(market, listing) | {"resold": listing["id"] in resold, "mine": listing["seller"] == account,
                                                  "seller_sold": sold.get(listing["seller"], 0)}
-                for listing in market.listings() if not listing["hidden"]]
+                for listing in market.listings() if not listing["hidden"] and (source or listing["database"] != SOURCE)]
 
 
 @router.get("/market/mine")
@@ -376,7 +377,7 @@ def put(body: Listing, work: Workspace = Depends(shop)):
 def change(identifier: int, body: ListingChange, work: Workspace = Depends(shop)):
     """Edit an own product and its market prices together: resellers' bots pick up the new name and details."""
     with work.market() as market, work.store() as store:
-        listing = listing_or_404(market, identifier)
+        listing = listing_or_404(market, identifier, work.account.username)
         row = store.product(listing["sku"]) if listing["seller"] == work.account.username else None
         if row is None:
             fail(403, "Chỉ sửa được gói tự nhập của bạn.")
@@ -397,9 +398,9 @@ def change(identifier: int, body: ListingChange, work: Workspace = Depends(shop)
     return {}
 
 
-def listing_or_404(market, identifier):
+def listing_or_404(market, identifier, account):
     listing = market.listing(identifier)
-    if listing is None or listing["hidden"]:
+    if listing is None or listing["hidden"] or (listing["database"] == SOURCE and account in market.source_off()):
         fail(404, "Gói này không còn trên chợ.")
     return listing
 
@@ -407,7 +408,7 @@ def listing_or_404(market, identifier):
 @router.delete("/market/listings/{identifier}")
 def unlist(identifier: int, work: Workspace = Depends(shop)):
     with work.market() as market:
-        listing = listing_or_404(market, identifier)
+        listing = listing_or_404(market, identifier, work.account.username)
         if listing["seller"] != work.account.username:
             fail(403, "Chỉ người bán gỡ được gói của mình.")
         market.remove(work.account.username, identifier)
@@ -418,7 +419,7 @@ def unlist(identifier: int, work: Workspace = Depends(shop)):
 def resell(identifier: int, body: Resale | None = None, work: Workspace = Depends(shop)):
     """Show another seller's listing in this shop's bot at the price the shop gives, else at the seller's minimum."""
     with work.market() as market, work.store() as store:
-        listing = listing_or_404(market, identifier)
+        listing = listing_or_404(market, identifier, work.account.username)
         if listing["seller"] == work.account.username:
             fail(400, "Không lấy được gói của chính bạn.")
         body = body or Resale()
@@ -447,7 +448,7 @@ def resell(identifier: int, body: Resale | None = None, work: Workspace = Depend
 @router.put("/market/listings/{identifier}/resell")
 def change_resale(identifier: int, body: ResaleChange, work: Workspace = Depends(shop)):
     with work.market() as market, work.store() as store:
-        listing = listing_or_404(market, identifier)
+        listing = listing_or_404(market, identifier, work.account.username)
         try:
             name = parse_name(body.name) if body.name.strip() else ""
             category, description, guide = parse_details(body.category, body.description, body.guide)

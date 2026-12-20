@@ -345,6 +345,16 @@ class ShopApiTests(ShopTestCase):
                          ([], [], []))
         self.post(f"/api/market/listings/{listing['id']}/resell", {"price": "55.000"}, expected=404)
         self.call("PUT", hide, {"hidden": False}, client=operator)
+        # Off for one account, the source is gone from its market and its shop, and comes back as it was.
+        self.post("/api/users/owner/source", {"shown": False}, expected=404)  # only the admin
+        self.call("POST", "/api/users/nobody/source", {"shown": False}, expected=404, client=operator)
+        self.call("POST", "/api/users/owner/source", {"shown": False}, client=operator)
+        self.assertEqual([row["source"] for row in self.get("/api/users", client=operator) if row["username"] == "owner"], [False])
+        self.assertEqual((self.get("/api/market/listings"), self.get("/api/market/reselling"), self.get("/api/products")["products"]),
+                         ([], [], []))
+        self.assertEqual(self.get("/api/notifications")["events"], [])  # the price edits above are the source's
+        self.post(f"/api/market/listings/{listing['id']}/resell", {"price": "55.000"}, expected=404)
+        self.call("POST", "/api/users/owner/source", {"shown": True}, client=operator)
         row = self.get("/api/products")["products"][0]
         self.assertEqual((row["ref"], row["source"], row["price"], row["brand"]), (reference, "market", 55_000, "Khác"))
         self.assertEqual([item["ref"] for item in self.get("/api/bot/featured")["featured"]], [reference])

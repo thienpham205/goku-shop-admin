@@ -17,7 +17,7 @@ type Entry = {
   tone: string;
   stats: { customers: number; orders: number; revenue: number } | null;
 };
-type ListEntry = Entry & { balance: number };
+type ListEntry = Entry & { balance: number; source: boolean };
 
 const BotLink = ({ bot }: { bot: string }) =>
   bot ? (
@@ -117,7 +117,7 @@ export function Users() {
           }
         >
           <Table
-            columns={["Tài khoản", "Bot Telegram", "Khách", "Đơn đã thu", "Doanh thu", "Ví chợ", ""]}
+            columns={["Tài khoản", "Bot Telegram", "Khách", "Đơn đã thu", "Doanh thu", "Ví chợ", "Nguồn hàng", ""]}
             empty="Chưa có tài khoản người dùng."
             kind="accounts"
             rows={data.map((entry) => [
@@ -134,6 +134,22 @@ export function Users() {
               entry.stats ? group(entry.stats.orders) : "—",
               <span className="number">{optionalVnd(entry.stats?.revenue)}</span>,
               <span className="number">{vnd(entry.balance)}</span>,
+              <input
+                type="checkbox"
+                role="switch"
+                checked={entry.source}
+                aria-label={`Hiển thị nguồn hàng cho ${entry.username}`}
+                title={entry.source ? "Đang hiện nguồn hàng" : "Đang ẩn nguồn hàng"}
+                onChange={() =>
+                  run(
+                    () => post(`/users/${encodeURIComponent(entry.username)}/source`, { shown: !entry.source }),
+                    entry.source
+                      ? `Đã ẩn nguồn hàng khỏi chợ và bot của ${entry.username}.`
+                      : `Đã hiện lại nguồn hàng trên chợ và bot của ${entry.username}.`,
+                    reload,
+                  )
+                }
+              />,
               <div className="visitor-row-actions">
                 <WalletButtons username={entry.username} balance={entry.balance} run={run} done={reload} />
                 <Link className="outline-button tone-view" to={`/users/${encodeURIComponent(entry.username)}`}>
