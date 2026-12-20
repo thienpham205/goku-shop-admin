@@ -4,10 +4,13 @@ import json
 import os
 import re
 from tempfile import NamedTemporaryFile
+from types import SimpleNamespace
 from threading import Lock
 from urllib.error import URLError
 from urllib.request import build_opener
 
+from app.bot.handlers import Telegram, TelegramError
+from app.config import JOIN_KEYS, join_place
 from app.services.payments.sepay import Sepay
 from app.services.supplier import NoRedirect
 
@@ -17,6 +20,8 @@ CONFIG_TABS = {
     "telegram": ("Cấu hình bot Telegram", (
         ("BOT_TOKEN", "Token bot (Lấy từ BotFather)", "password", 128),
         ("BOT_WELCOME", "Tin nhắn giới thiệu bot (tùy chỉnh)", "textarea", 600),
+        ("JOIN_GROUP", "Link nhóm khách phải tham gia (không bắt buộc)", "text", 120),
+        ("JOIN_CHANNEL", "Link kênh khách phải tham gia (không bắt buộc)", "text", 120),
         ("SEPAY_QR_BANK", "Ngân hàng", "text", 32),
         ("SEPAY_QR_ACCOUNT", "Số tài khoản ngân hàng", "text", 40),
         ("PAYMENT_PROVIDER", "Loại API key", "text", 5),
@@ -33,6 +38,8 @@ CONFIG_TABS = {
     "binance": ("Cấu hình Binance Bot", (
         ("GLOBAL_BOT_TOKEN", "Telegram Bot Token (Dành riêng cho Binance)", "password", 128),
         ("GLOBAL_BOT_WELCOME", "Tin nhắn giới thiệu bot (tùy chỉnh)", "textarea", 600),
+        ("GLOBAL_JOIN_GROUP", "Link nhóm khách phải tham gia (không bắt buộc)", "text", 120),
+        ("GLOBAL_JOIN_CHANNEL", "Link kênh khách phải tham gia (không bắt buộc)", "text", 120),
         ("BINANCE_API_KEY", "Binance API Key", "password", 256),
         ("BINANCE_API_SECRET", "Binance Secret Key", "password", 256),
         ("GLOBAL_ADMIN_IDS", "Admin Telegram ID (nhận thông báo đơn hàng)", "text", 220),
@@ -104,6 +111,22 @@ def telegram_identity(token, *, test=False):
             or not isinstance(username, str) or not BOT_USERNAME.fullmatch(username)):
         raise BotConfigurationError("Telegram không xác nhận được danh tính bot.")
     return match[1], username, bool(webhook.get("url"))
+
+
+def check_join(token, value, *, test=False):
+    """Refuse a group or channel the bot could not check: only its administrators may look up who has joined."""
+    try:
+        link, chat = join_place(value)
+    except ValueError as error:
+        raise BotConfigurationError(str(error)) from None
+    try:
+        member = Telegram(SimpleNamespace(token=token, test=test)).call("getChatMember", chat_id=chat, user_id=int(token.partition(":")[0]))
+    except TelegramError as error:
+        if error.code not in {400, 403}:
+            raise BotConfigurationError("Chưa hỏi được Telegram về nhóm/kênh này. Hãy thử lưu lại.") from None
+        member = {}
+    if member.get("status") != "administrator":
+        raise BotConfigurationError(f"Bot chưa là quản trị viên của {link}. Thêm bot làm quản trị viên ở đó rồi lưu lại.")
 
 
 def parse_dotenv(content):
@@ -230,6 +253,9 @@ class BotConfiguration:
                 _, webhook = self.verify(current | changes)
                 if webhook:
                     raise BotConfigurationError("Telegram đang bật webhook cho bot này. Hãy tắt webhook trước khi lưu token để chạy polling.")
+            for key in JOIN_KEYS:
+                if changes.get(key):
+                    check_join(merged.get("BOT_TOKEN", ""), changes[key], test=merged.get("TELEGRAM_TEST") == "1")
             if changes.get("BOT_WELCOME") is not None:
                 changes["BOT_WELCOME"] = json.dumps(changes["BOT_WELCOME"])
             if changes:

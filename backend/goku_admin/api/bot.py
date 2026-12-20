@@ -24,7 +24,11 @@ SETTING_TABS = ("telegram", "binance")
 QR_BANKS = ("MBBank", "Vietcombank", "TPBank", "Techcombank", "VietinBank", "BIDV", "ACB", "VPBank", "Sacombank",
             "VIB", "MSB", "SHB", "HDBank", "OCB", "SeABank", "Agribank", "LPBank", "Eximbank", "NamABank", "KienLongBank")
 ADVANCED = {"SHOP_NAME", "ANNOUNCE_CHAT", "CATALOG_BRAND_LOGOS", "SEPAY_QR_PREFIX"}
+JOIN_HELP = ("Nếu điền, khách phải tham gia mới dùng được bot; để trống thì bot dùng như bình thường. Thêm bot làm quản trị viên ở đó "
+             "trước khi lưu. Link mời kín (t.me/+…) cần thêm ID ở phía sau, cách một dấu cách: admin thêm bot vào thì bot nhắn ID cho admin đó.")
 HELP = {
+    "JOIN_GROUP": JOIN_HELP,
+    "GLOBAL_JOIN_GROUP": JOIN_HELP,
     "SHOP_NAME": "Dòng tiêu đề khách thấy khi mở menu bot.",
     "ADMIN_IDS": "@username hoặc Telegram ID của admin, cách nhau bằng dấu phẩy: nhận thông báo đơn hàng và dùng được lệnh quản trị. "
                  "Admin ghi bằng @username cần nhắn bot một lần để bot biết ID. "

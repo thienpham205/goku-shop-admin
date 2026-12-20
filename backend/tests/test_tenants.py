@@ -64,6 +64,20 @@ class TenantTests(TestCase):
             shop_config.save("binance", {"GLOBAL_ADMIN_IDS": [""]}, own)
             self.assertNotIn("ADMIN_IDS", own.read())
             self.assertEqual(own.read()["BOT_REGION"], "global")
+            # A group or channel to join is kept only where the bot is an administrator; each bot has its own.
+            with patch("goku_admin.bot_config.Telegram") as telegram:
+                telegram.return_value.call.return_value = {"status": "left"}
+                with self.assertRaisesRegex(Exception, "quản trị viên"):
+                    shop_config.save("telegram", {"JOIN_GROUP": ["https://t.me/nhom_shop"]})
+                telegram.return_value.call.return_value = {"status": "administrator"}
+                shop_config.save("telegram", {"JOIN_GROUP": ["https://t.me/nhom_shop"]})
+                shop_config.save("binance", {"GLOBAL_JOIN_CHANNEL": ["@global_news"]}, own)
+                self.assertEqual(telegram.return_value.call.call_args.kwargs, {"chat_id": "@global_news", "user_id": 777777})
+            with self.assertRaisesRegex(Exception, "thêm ID"):
+                shop_config.save("telegram", {"JOIN_CHANNEL": ["https://t.me/+AbCdEf123456"]})
+            self.assertEqual((shop_config.read()["JOIN_GROUP"], own.read()["JOIN_CHANNEL"]), ("https://t.me/nhom_shop", "@global_news"))
+            shop_config.save("telegram", {"JOIN_GROUP": [""]})
+            self.assertFalse(shop_config.read()["JOIN_GROUP"])
             # The Global token field keeps the token when empty and takes only a new token of the same bot.
             shop_config.save("binance", {"GLOBAL_BOT_TOKEN": [""]}, own)
             self.assertEqual(own.read()["BOT_TOKEN"], "777777:fixture")

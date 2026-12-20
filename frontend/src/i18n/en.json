@@ -1571,5 +1571,12 @@
   "Ghi nhận {0} đã đóng phí và cộng thêm 30 ngày?": "Record that {0} paid the fee and add 30 days?",
   "Đã nhận tiền": "Money received",
   "Đã cộng thêm 30 ngày.": "30 days added.",
-  "Ghi nhận đã đóng": "Record a payment"
+  "Ghi nhận đã đóng": "Record a payment",
+  "Link nhóm khách phải tham gia (không bắt buộc)": "Group customers must join (optional)",
+  "Link kênh khách phải tham gia (không bắt buộc)": "Channel customers must join (optional)",
+  "Nếu điền, khách phải tham gia mới dùng được bot; để trống thì bot dùng như bình thường. Thêm bot làm quản trị viên ở đó trước khi lưu. Link mời kín (t.me/+…) cần thêm ID ở phía sau, cách một dấu cách: admin thêm bot vào thì bot nhắn ID cho admin đó.": "When filled in, customers must join before they can use the bot; when empty, the bot works as usual. Make the bot an administrator there before you save. A private invite link (t.me/+…) needs the chat's ID after it, with a space between: when an admin adds the bot, the bot sends that admin the ID.",
+  "Chưa hỏi được Telegram về nhóm/kênh này. Hãy thử lưu lại.": "Could not ask Telegram about this group or channel. Try saving again.",
+  "Bot chưa là quản trị viên của {0}. Thêm bot làm quản trị viên ở đó rồi lưu lại.": "The bot is not an administrator of {0}. Make it an administrator there, then save again.",
+  "Link chưa đúng. Dán link dạng https://t.me/ten_nhom.": "The link is not valid. Paste a link like https://t.me/group_name.",
+  "Link mời kín cần thêm ID ở phía sau, ví dụ https://t.me/+AbCdEf123456 -1001234567890.": "A private invite link needs the chat's ID after it, for example https://t.me/+AbCdEf123456 -1001234567890."
 }
