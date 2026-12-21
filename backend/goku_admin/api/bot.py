@@ -8,7 +8,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from app.bot.navigation import (
-    BRAND_KEYS, BRANDS, CUSTOM_FOLDER, MAX_FOLDER_ROW, brand_sort_key, folder_design, listing_brands, listing_label,
+    BRAND_KEYS, BRANDS, CUSTOM_FOLDER, MAX_FOLDER_ROW, brand_sort_key, folder_design, folder_look, listing_brands, listing_label,
 )
 from app.services.payments.sepay import SepayError
 from app.services.payments.sepay_orders import QR_TEMPLATES, BankOrders, fetch_qr_image, qr_details, shop_price
@@ -311,6 +311,7 @@ def folders(work: Workspace = Depends(shop)):
         settings = store.settings()
         featured = set(orders.featured())
     rows, names, assign = folder_design(settings)
+    icons, inside = folder_look(settings)
     order = (settings.get("brand_order") or "").split(",")
     welcome = work.bot_value("BOT_WELCOME")
 
@@ -333,14 +334,17 @@ def folders(work: Workspace = Depends(shop)):
     layout = [row for row in designed if row] + [rest[index:index + 3] for index in range(0, len(rest), 3)]
     choices = sorted({key for key in BRANDS} | {key for key in names if CUSTOM_FOLDER.fullmatch(key)}, key=lambda key: title(key).casefold())
     return {"welcome": welcome, "max_row": MAX_FOLDER_ROW, "names": names,
-            "rows": [[{"key": key, "label": title(key), "brand": BRANDS.get(key, ""), "count": counts.get(key, 0),
-                       "custom": bool(CUSTOM_FOLDER.fullmatch(key))} for key in row] for row in layout],
-            "folders": [{"key": key, "label": title(key)} for key in choices], "products": items}
+            "rows": [[{"key": key, "label": title(key), "brand": BRANDS.get(icons.get(key, key), ""), "icon": icons.get(key, ""),
+                       "count": counts.get(key, 0), "custom": bool(CUSTOM_FOLDER.fullmatch(key))} for key in row] for row in layout],
+            "folders": [{"key": key, "label": title(key)} for key in choices], "products": items,
+            "brands": sorted(({"key": key, "label": label} for key, label in BRANDS.items()), key=lambda brand: brand["label"].casefold()),
+            "icons": icons, "order": {key: [source_ref(product) for product in ids] for key, ids in inside.items()}}
 
 
 class FolderDesign(BaseModel):
     rows: list[list[str]] = Field(max_length=200)
     names: dict[str, str]
+    icons: dict[str, str] = {}  # folder -> the brand whose animated icon it shows
 
 
 @router.put("/bot/folders")
@@ -349,15 +353,20 @@ def save_folders(body: FolderDesign, work: Workspace = Depends(shop)):
     names = {key: name.strip() for key, name in body.names.items()}
     if (len(names) > 300 or any(not (key in BRANDS or CUSTOM_FOLDER.fullmatch(key)) or len(name) > 40 for key, name in names.items())
             or any(len(row) > MAX_FOLDER_ROW for row in body.rows)
-            or any(key not in BRANDS and not names.get(key) for row in body.rows for key in row)):
+            or any(key not in BRANDS and not names.get(key) for row in body.rows for key in row)
+            or any(brand not in BRANDS or not (key in BRANDS or names.get(key)) for key, brand in body.icons.items())):
         fail(400, f"Folder chưa hợp lệ: tên tối đa 40 ký tự, mỗi hàng tối đa {MAX_FOLDER_ROW} folder.")
     with work.store() as store:
         assign = folder_design(store.settings())[2]
+        inside = folder_look(store.settings())[1]
         # A product left in a folder that was removed goes back to its own brand.
-        assign = {product: key for product, key in assign.items() if key in BRANDS or names.get(key)}
+        kept = lambda key: key in BRANDS or names.get(key)
+        assign = {product: key for product, key in assign.items() if kept(key)}
         store.save_settings({"folder_rows": json.dumps([row for row in body.rows if row]),
                              "folder_names": json.dumps({key: name for key, name in names.items() if name}, ensure_ascii=False),
-                             "folder_assign": json.dumps(assign)})
+                             "folder_assign": json.dumps(assign),
+                             "folder_icons": json.dumps({key: brand for key, brand in body.icons.items() if brand != key}),
+                             "folder_order": json.dumps({key: ids for key, ids in inside.items() if kept(key)})})
     return {}
 
 
@@ -383,11 +392,33 @@ def move_to_folder(body: FolderMove, work: Workspace = Depends(shop)):
     return {}
 
 
+class FolderOrder(BaseModel):
+    folder: str = Field(max_length=40)
+    products: list[str] = Field(max_length=500)
+
+
+@router.post("/bot/folders/order")
+def order_folder(body: FolderOrder, work: Workspace = Depends(shop)):
+    """The order of the products inside a folder, as the shop dragged them."""
+    with work.store() as store:
+        _, names, _ = folder_design(store.settings())
+        if body.folder not in BRANDS and body.folder not in names:
+            fail(400, "Folder không tồn tại.")
+        products = work.shop_products(store)[0]
+        ids = [found.product_id for ref in body.products if (found := find_product(ref, products))]
+        if len(ids) != len(body.products):
+            fail(404, "Không tìm thấy sản phẩm.")
+        inside = folder_look(store.settings())[1] | {body.folder: ids}
+        store.save_settings({"folder_order": json.dumps(inside)})
+    return {}
+
+
 @router.post("/bot/folders/reset")
 def reset_folders(work: Workspace = Depends(shop)):
     """Back to the menu the bot builds by itself: folders by brand icon, in the usual order."""
     with work.store() as store:
-        store.save_settings({"folder_rows": "", "folder_names": "", "folder_assign": "", "brand_order": ""})
+        store.save_settings({"folder_rows": "", "folder_names": "", "folder_assign": "", "brand_order": "", "folder_icons": "",
+                             "folder_order": ""})
     return {}
 
 

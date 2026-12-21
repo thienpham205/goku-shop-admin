@@ -395,7 +395,7 @@ function QrDesign() {
   );
 }
 
-type Folder = { key: string; label: string; brand: string; count: number; custom: boolean };
+type Folder = { key: string; label: string; brand: string; icon: string; count: number; custom: boolean };
 type FolderData = {
   welcome: string;
   max_row: number;
@@ -403,7 +403,11 @@ type FolderData = {
   rows: Folder[][];
   folders: { key: string; label: string }[];
   products: { ref: string; name: string; brand: string; folder: string; moved: boolean; featured: boolean }[];
+  brands: { key: string; label: string }[];
+  icons: Record<string, string>;
+  order: Record<string, string[]>;
 };
+const FIRE = "🔥";
 type FeaturedData = {
   featured: { ref: string; name: string; brand: string; status: string }[];
   preview: { picks: { brand: string; text: string }[] };
@@ -420,6 +424,9 @@ function FolderDesign() {
   const [moving, setMoving] = useState("");
   const [dragged, setDragged] = useState("");
   const [carried, setCarried] = useState(""); // a product being dragged, to the featured list or onto a folder
+  const [open, setOpen] = useState(""); // the folder being edited on the right, instead of the featured list
+  const [adding, setAdding] = useState(false);
+  const [inside, setInside] = useState(""); // a product being dragged inside the open folder
   const data = design.data;
   const picks = featured.data;
   if (!data || !picks) return <Pending error={design.error ?? featured.error} status={design.status} />;
@@ -429,8 +436,8 @@ function FolderDesign() {
     featured.reload();
   };
   const rows = data.rows.map((row) => row.map((folder) => folder.key));
-  const save = (next: string[][], names = data.names) =>
-    run(() => put("/bot/folders", { rows: next.filter((row) => row.length), names }), "Đã tự động lưu.", reload);
+  const save = (next: string[][], names = data.names, icons = data.icons) =>
+    run(() => put("/bot/folders", { rows: next.filter((row) => row.length), names, icons }), "Đã tự động lưu.", reload);
   /** Moves a folder into row `target` before position `at` (its end when left out), or into a new row at `target`. */
   const place = (key: string, target: number, at?: number, newRow = false) => {
     if (!key) return;
@@ -439,15 +446,21 @@ function FolderDesign() {
     else next[target].splice(at ?? next[target].length, 0, key);
     save(next);
   };
-  const keyboard = (event: KeyboardEvent, key: string, r: number, c: number) => {
-    if (!event.altKey) return;
+  /** Moves a folder one step: "ArrowLeft", "ArrowRight", "ArrowUp" or "ArrowDown"; false for any other key. */
+  const shift = (key: string, direction: string) => {
+    const r = rows.findIndex((row) => row.includes(key));
+    if (r < 0) return false;
+    const c = rows[r].indexOf(key);
     const alone = rows[r].length === 1;
-    if (event.key === "ArrowLeft") place(key, r, Math.max(c - 1, 0));
-    else if (event.key === "ArrowRight") place(key, r, c + 1);
-    else if (event.key === "ArrowUp") (r > 0 ? place(key, r - 1) : !alone && place(key, 0, undefined, true));
-    else if (event.key === "ArrowDown") (r < rows.length - 1 ? place(key, r + 1) : !alone && place(key, rows.length, undefined, true));
-    else return;
-    event.preventDefault();
+    if (direction === "ArrowLeft") place(key, r, Math.max(c - 1, 0));
+    else if (direction === "ArrowRight") place(key, r, c + 1);
+    else if (direction === "ArrowUp") (r > 0 ? place(key, r - 1) : !alone && place(key, 0, undefined, true));
+    else if (direction === "ArrowDown") (r < rows.length - 1 ? place(key, r + 1) : !alone && place(key, rows.length, undefined, true));
+    else return false;
+    return true;
+  };
+  const keyboard = (event: KeyboardEvent, key: string) => {
+    if (event.altKey && shift(key, event.key)) event.preventDefault();
   };
   const drop = (action: (key: string) => void) => ({
     onDragOver: (event: DragEvent) => event.preventDefault(),
@@ -457,13 +470,8 @@ function FolderDesign() {
       setDragged("");
     },
   });
-  const rename = async (folder: Folder) => {
-    const name = await ask(folder.custom ? "Tên folder trên bot." : "Tên nút trên bot. Để trống để dùng lại tên thương hiệu.", {
-      title: "Đổi tên folder",
-      input: folder.label,
-      confirm: "Lưu",
-    });
-    if (name === null || (folder.custom && !name.trim())) return;
+  const rename = (folder: Folder, name: string) => {
+    if ((folder.custom && !name.trim()) || name.trim() === folder.label) return;
     save(rows, { ...data.names, [folder.key]: name.trim() });
   };
   const remove = async (folder: Folder) => {
@@ -474,6 +482,7 @@ function FolderDesign() {
       rows.map((row) => row.filter((key) => key !== folder.key)),
       names,
     );
+    setOpen("");
   };
   const addFolder = async () => {
     const name = await ask("Tên folder mới trên bot, có thể kèm emoji.", { title: "Thêm folder", input: "", confirm: "Thêm" });
@@ -518,6 +527,7 @@ function FolderDesign() {
     });
 
   const labels = Object.fromEntries(data.folders.map((folder) => [folder.key, folder.label]));
+  const chosen = data.rows.flat().find((folder) => folder.key === open);
   const term = searchText(q);
   const products = data.products.filter((item) => !term || searchText(`${item.name} ${labels[item.folder]}`).includes(term));
   const list = picks.featured;
@@ -542,7 +552,7 @@ function FolderDesign() {
           <h2>Menu chính</h2>
           <p className="context">
             Kéo folder vào khe giữa các hàng để tạo hàng riêng, hoặc thả vào cuối hàng để thêm vào hàng đó. Bàn phím: giữ Alt và dùng phím mũi tên. Bấm vào
-            folder để đổi tên.
+            folder để đổi tên, chọn icon động và sắp xếp sản phẩm bên trong.
           </p>
           <div className="bot-keyboard">
             {data.welcome && <p className="bot-welcome">{data.welcome}</p>}
@@ -563,9 +573,13 @@ function FolderDesign() {
                       >
                         <button
                           type="button"
-                          title="Kéo để sắp xếp hoặc giữ Alt và dùng phím mũi tên. Bấm để đổi tên."
-                          onKeyDown={(event) => keyboard(event, folder.key, r, c)}
-                          onClick={() => rename(folder)}
+                          className={open === folder.key ? "chosen" : undefined}
+                          title="Kéo để sắp xếp hoặc giữ Alt và dùng phím mũi tên. Bấm để chỉnh folder."
+                          onKeyDown={(event) => keyboard(event, folder.key)}
+                          onClick={() => {
+                            setOpen(folder.key);
+                            setAdding(false);
+                          }}
                         >
                           {folder.brand && <BrandMark label={folder.brand} />}
                           <b>{folder.label}</b>
@@ -594,6 +608,23 @@ function FolderDesign() {
             </div>
           </div>
         </section>
+        {chosen ? (
+          <FolderEditor
+            folder={chosen}
+            data={data}
+            adding={adding}
+            setAdding={setAdding}
+            inside={inside}
+            setInside={setInside}
+            close={() => setOpen("")}
+            shift={(direction) => shift(chosen.key, direction)}
+            rename={(name) => rename(chosen, name)}
+            setIcon={(brand) => save(rows, data.names, { ...data.icons, [chosen.key]: brand })}
+            remove={() => remove(chosen)}
+            moveProduct={moveProduct}
+            order={(refs) => run(() => post("/bot/folders/order", { folder: chosen.key, products: refs }), "Đã tự động lưu.", reload)}
+          />
+        ) : (
         <div className="featured-side">
           <Panel title="Sản phẩm nổi bật">
             <p className="context">
@@ -695,8 +726,189 @@ function FolderDesign() {
             {data.products.length > 0 && <p className="context">Tất cả sản phẩm đã được gán folder.</p>}
           </Panel>
         </div>
+        )}
       </div>
     </>
+  );
+}
+
+type EditorProps = {
+  folder: Folder;
+  data: FolderData;
+  adding: boolean;
+  setAdding: (value: boolean) => void;
+  inside: string;
+  setInside: (value: string) => void;
+  close: () => void;
+  shift: (direction: string) => void;
+  rename: (name: string) => void;
+  setIcon: (brand: string) => void;
+  remove: () => void;
+  moveProduct: (product: string, folder: string) => void;
+  order: (refs: string[]) => void;
+};
+
+/** One folder of the menu: its name (with or without fire), animated icon, place, and the products inside in their order. */
+function FolderEditor({ folder, data, adding, setAdding, inside, setInside, close, shift, rename, setIcon, remove, moveProduct, order }: EditorProps) {
+  const [q, setQ] = useState("");
+  const saved = data.order[folder.key] ?? [];
+  const position = (ref: string) => (saved.includes(ref) ? saved.indexOf(ref) : saved.length);
+  const products = data.products.filter((item) => item.folder === folder.key).sort((a, b) => position(a.ref) - position(b.ref));
+  const refs = products.map((item) => item.ref);
+  /** Puts a product at an index of the folder's list and saves the whole order. */
+  const put = (ref: string, index: number) => {
+    const next = refs.filter((other) => other !== ref);
+    next.splice(index, 0, ref);
+    order(next);
+  };
+  const name = folder.label;
+  const fiery = name.startsWith(FIRE) && name.endsWith(FIRE) && name.length > FIRE.length * 2;
+  const fire = () => rename(fiery ? name.slice(FIRE.length, -FIRE.length).trim() : `${FIRE}${name}${FIRE}`.slice(0, 40));
+  const term = searchText(q);
+  const others = data.products.filter((item) => item.folder !== folder.key && (!term || searchText(item.name).includes(term)));
+  return (
+    <div className="featured-side">
+      <div className="related-tabs">
+        <button className={adding ? "outline-button" : undefined} onClick={() => setAdding(false)}>
+          {name}
+        </button>
+        <button className={adding ? undefined : "outline-button"} onClick={() => setAdding(true)}>
+          Thêm sản phẩm
+        </button>
+        <button className="outline-button" onClick={close}>
+          Sản phẩm nổi bật
+        </button>
+      </div>
+      {adding ? (
+        <Panel title={`Thêm sản phẩm vào ${name}`}>
+          <div className="filters">
+            <label className="search">
+              <Icon name="search" />
+              <input aria-label="Tìm sản phẩm" value={q} onChange={(event) => setQ(event.target.value)} placeholder="Tìm sản phẩm…" />
+            </label>
+          </div>
+          {others.length ? (
+            <ol className="pick-list">
+              {others.slice(0, MAX_CHOICES).map((item) => (
+                <li key={item.ref}>
+                  <BrandMark label={item.brand} />
+                  <span>{item.name}</span>
+                  <div className="pick-actions">
+                    <button onClick={() => moveProduct(item.ref, folder.key)}>Thêm vào folder</button>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p>Không có sản phẩm phù hợp.</p>
+          )}
+        </Panel>
+      ) : (
+        <Panel
+          title={name}
+          controls={
+            <div className="pick-actions">
+              {[
+                ["ArrowLeft", "←", "Sang trái"],
+                ["ArrowRight", "→", "Sang phải"],
+                ["ArrowUp", "↑", "Lên hàng trên"],
+                ["ArrowDown", "↓", "Xuống hàng dưới"],
+              ].map(([key, arrow, label]) => (
+                <button key={key} className="secondary" aria-label={label} title={label} onClick={() => shift(key)}>
+                  {arrow}
+                </button>
+              ))}
+              {folder.custom && (
+                <button className="secondary" onClick={remove}>
+                  Xóa folder
+                </button>
+              )}
+            </div>
+          }
+        >
+          <form
+            className="config-form"
+            key={name}
+            onSubmit={(event) => {
+              event.preventDefault();
+              rename(formValues(event.currentTarget).name ?? "");
+            }}
+          >
+            <label>
+              Tên folder
+              <span className="secret-input">
+                <input name="name" maxLength={40} defaultValue={name} onBlur={(event) => rename(event.currentTarget.value)} />
+                <button type="button" className="outline-button" aria-pressed={fiery} title="Thêm hoặc bỏ 🔥 hai bên tên" onClick={fire}>
+                  {fiery ? "Bỏ 🔥" : "Thêm 🔥"}
+                </button>
+              </span>
+              <small>{folder.custom ? "Có thể kèm emoji, ví dụ 🔥 Hàng hot 🔥." : "Để trống để dùng lại tên thương hiệu."}</small>
+            </label>
+            <label>
+              Icon động của folder
+              <span className="secret-input">
+                {folder.brand && <BrandMark label={folder.brand} />}
+                <select value={folder.icon} onChange={(event) => setIcon(event.target.value)}>
+                  <option value="">{folder.custom ? "Không có icon" : "Theo thương hiệu"}</option>
+                  {data.brands.map((brand) => (
+                    <option key={brand.key} value={brand.key}>
+                      {brand.label}
+                    </option>
+                  ))}
+                </select>
+              </span>
+              <small>Bot hiện icon động của thương hiệu này trên nút folder.</small>
+            </label>
+          </form>
+          <h3>
+            Sản phẩm trong folder · {products.length}
+          </h3>
+          <p className="context">Kéo để đổi thứ tự bot hiện (hoặc bấm ↑ ↓). Bấm Thêm sản phẩm để chọn thêm.</p>
+          {products.length ? (
+            <ol className="pick-list">
+              {products.map((item, index) => (
+                <li
+                  key={item.ref}
+                  draggable
+                  title="Kéo để sắp xếp"
+                  onDragStart={() => setInside(item.ref)}
+                  onDragEnd={() => setInside("")}
+                  onDragOver={(event) => event.preventDefault()}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    if (inside && inside !== item.ref) put(inside, index);
+                    setInside("");
+                  }}
+                >
+                  <span className="pick-index">{index + 1}</span>
+                  <BrandMark label={item.brand} />
+                  <span>{item.name}</span>
+                  <div className="pick-actions">
+                    {index > 0 && (
+                      <button className="secondary" aria-label={`Đưa ${item.name} lên`} onClick={() => put(item.ref, index - 1)}>
+                        ↑
+                      </button>
+                    )}
+                    {index < products.length - 1 && (
+                      <button className="secondary" aria-label={`Đưa ${item.name} xuống`} onClick={() => put(item.ref, index + 1)}>
+                        ↓
+                      </button>
+                    )}
+                    {item.moved && (
+                      <button className="secondary" title="Đưa về folder thương hiệu của sản phẩm" onClick={() => moveProduct(item.ref, "")}>
+                        Bỏ ra
+                      </button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p>Folder chưa có sản phẩm. Bấm Thêm sản phẩm để chọn.</p>
+          )}
+        </Panel>
+      )}
+    </div>
   );
 }
 

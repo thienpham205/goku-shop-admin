@@ -5,7 +5,7 @@ import json
 import time
 from unittest.mock import patch
 
-from app.bot.navigation import folder_design
+from app.bot.navigation import folder_design, folder_look
 from app.services.market import WAITING, Market
 from app.services.shop import ShopStore
 from app.services.supplier import MARKET_PREFIX, OWN_PREFIX, CatalogError, Fulfillment, SupplierProduct, source_ref
@@ -613,10 +613,21 @@ class ShopApiTests(ShopTestCase):
         page = self.get("/api/bot/folders")
         self.assertEqual([[folder["label"] for folder in row] for row in page["rows"]], [["🔥 Hot"], ["Phim"]])  # Khác is empty now
         self.post("/api/bot/folders/assign", {"product": gpt, "folder": "f9"}, expected=400)
+        # A folder's animated icon and the order of its products.
+        self.call("PUT", "/api/bot/folders", {"rows": [["f1"], ["other", "netflix"]], "names": {"f1": "🔥 Hot", "netflix": "Phim"},
+                                              "icons": {"f1": "netflix"}})
+        self.call("PUT", "/api/bot/folders", {"rows": [["f1"]], "names": {"f1": "🔥 Hot"}, "icons": {"f1": "nope"}}, expected=400)
+        self.post("/api/bot/folders/order", {"folder": "f1", "products": [gpt, own]})
+        self.post("/api/bot/folders/order", {"folder": "f1", "products": ["0" * 24]}, expected=404)
+        self.post("/api/bot/folders/order", {"folder": "f9", "products": []}, expected=400)
+        page = self.get("/api/bot/folders")
+        self.assertEqual((page["rows"][0][0]["icon"], page["rows"][0][0]["brand"], page["order"]["f1"]), ("netflix", "Netflix", [gpt, own]))
+        self.assertEqual(folder_look(self.store.settings()), ({"f1": "netflix"}, {"f1": [OWN_PREFIX + "gpt", OWN_PREFIX + "netflix"]}))
         self.call("PUT", "/api/bot/folders", {"rows": [["f2"]], "names": {}}, expected=400)  # a folder needs a name
         self.call("PUT", "/api/bot/folders", {"rows": [["netflix", "other", "gemini", "canva", "capcut"]], "names": {}}, expected=400)
         self.call("PUT", "/api/bot/folders", {"rows": [["netflix"]], "names": {}})  # removing f1 sends GPT back to its brand
         self.assertEqual(folder_design(self.store.settings())[2], {})
+        self.assertEqual(folder_look(self.store.settings()), ({}, {}))  # f1 is gone with its icon and order
         self.post("/api/bot/folders/reset", {})
         self.assertEqual(folder_design(self.store.settings())[0], [])
 
