@@ -870,7 +870,19 @@ class ShopApiTests(ShopTestCase):
         self.assertEqual(self.get("/api/revenue?source=market")["lifetime_profit"], 14_000)  # only the order still paid
         self.assertEqual(next(row for row in self.get("/api/market/listings") if row["id"] == listing["id"])["seller_sold"], 2)
 
+        self.get("/api/wallets/trades", expected=404)  # only the operator sees every shop's orders
         self.login("fixture", "fixture-password")
+        orders = self.get("/api/wallets/trades")
+        self.assertEqual([(row["code"], row["reseller"], row["reseller_bot"], row["seller"], row["seller_bot"], row["cost"], row["source"])
+                          for row in orders["rows"]],
+                         [(code, "owner", "ExampleShopBot", "ctv1", "SellerBot", 31_000, False) for code in (second["code"], order["code"])])
+        self.assertEqual((orders["totals"]["done"], orders["totals"]["taking"], orders["more"]),
+                         ({"count": 2, "cost": 62_000}, {"count": 0, "cost": 0}, False))
+        self.assertNotIn("a1|p", str(orders))  # the accounts handed over stay with the shops
+        self.assertEqual([row["code"] for row in self.get("/api/wallets/trades?q=" + order["code"])["rows"]], [order["code"]])
+        self.assertEqual(len(self.get("/api/wallets/trades?q=NETFLIX%20rieng&state=done")["rows"]), 2)
+        self.assertEqual(self.get("/api/wallets/trades?state=failed")["rows"], [])
+        self.assertEqual(self.get("/api/wallets/trades?page=2")["rows"], [])
         wallets = self.get("/api/wallets")
         self.assertEqual([(row["state"], row["amount"]) for row in wallets["holds"]], [("refunded", 15_500), ("released", 15_500)])
         self.assertEqual(wallets["hold"], {"percent": 50, "days": 7})

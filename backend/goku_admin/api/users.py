@@ -3,21 +3,21 @@
 from contextlib import closing
 import sqlite3
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
 import re
 
-from app.bot.navigation import BRAND_KEYS, BRANDS, product_brand
+from app.bot.navigation import BRAND_KEYS, BRANDS, product_brand, search_text
 from app.services.market import SOURCE, provider_kind, unit_price
 from app.services.payments.binance import ADDRESS, PAY_ID, BinanceError
 from app.services.supplier import CatalogError, fetch_balance
 
 from ..auth import USERNAME, add_user, password_hash
 from ..deposit_check import check_deposit
-from .common import REVENUE_STATES, fail, marks, parse_price
+from .common import PAGE_SIZE, REVENUE_STATES, fail, marks, parse_price
 from .context import Workspace, operator
-from .market import TXID, deposit_json, ledger_label, withdrawal_json
+from .market import TRADE_STATES, TXID, deposit_json, ledger_label, withdrawal_json
 from .products import Visibility
 
 router = APIRouter()
@@ -260,6 +260,32 @@ def wallets(work: Workspace = Depends(operator)):
                     {"reference": row["reference"], "seller": row["seller"], "amount": row["amount"] - (row["paid"] if row["state"] == "held" else 0), "release_at": row["release_at"],
                      "state": row["state"], "name": row["name"] or "", "reseller": row["reseller"] or "", "code": row["code"] or ""}
                     for row in market.holds()]}
+
+
+@router.get("/wallets/trades")
+def trades(work: Workspace = Depends(operator), q: str = "", state: str = "", page: int = Query(1, ge=1, le=10_000_000)):
+    """Every order one account bought from another (or from the source) through the market, newest first. The accounts
+    handed over stay with the shops: they are not sent here."""
+    term, state = search_text(q[:100]), state if state in TRADE_STATES else ""
+    with work.market() as market:
+        market.db.create_function("shop_search", 1, lambda value: search_text(value or ""), deterministic=True)
+        found = """
+            SELECT t.code, t.name, t.quantity, t.cost, t.state, t.created, t.reseller, t.seller,
+                   t.database=:source AS source, coalesce(r.bot, '') AS reseller_bot, coalesce(l.bot, '') AS seller_bot
+            FROM trades AS t LEFT JOIN listings AS l ON l.id = t.listing_id
+            LEFT JOIN resales AS r ON r.listing_id = t.listing_id AND r.reseller = t.reseller
+            WHERE (:state='' OR t.state=:state) AND (:term='' OR instr(shop_search(
+                t.code || ' ' || t.name || ' ' || t.reseller || ' ' || t.seller || ' ' || coalesce(r.bot, '') || ' ' || coalesce(l.bot, '')
+            ), :term) > 0)
+        """
+        params = {"source": SOURCE, "state": state, "term": term}
+        rows = market.db.execute(f"{found} ORDER BY t.created DESC, t.rowid DESC LIMIT :size OFFSET :skip",
+                                 params | {"size": PAGE_SIZE + 1, "skip": (page - 1) * PAGE_SIZE}).fetchall()
+        totals = {row[0]: {"count": row[1], "cost": row[2]}
+                  for row in market.db.execute(f"SELECT state, count(*), sum(cost) FROM ({found}) GROUP BY state", params)}
+    return {"rows": [dict(row) | {"source": bool(row["source"]), "state_label": TRADE_STATES[row["state"]]} for row in rows[:PAGE_SIZE]],
+            "more": len(rows) > PAGE_SIZE, "states": TRADE_STATES,
+            "totals": {key: totals.get(key, {"count": 0, "cost": 0}) for key in TRADE_STATES}}
 
 
 def source_items(market, kind=None):

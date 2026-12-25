@@ -1600,5 +1600,7 @@
   "Sản phẩm trong folder ·": "Products in the folder ·",
   "Kéo để đổi thứ tự bot hiện (hoặc bấm ↑ ↓). Bấm Thêm sản phẩm để chọn thêm.": "Drag to change the order the bot shows (or press ↑ ↓). Click Add products to choose more.",
   "Đưa về folder thương hiệu của sản phẩm": "Send it back to its brand's folder",
-  "Folder chưa có sản phẩm. Bấm Thêm sản phẩm để chọn.": "The folder has no products yet. Click Add products to choose some."
+  "Folder chưa có sản phẩm. Bấm Thêm sản phẩm để chọn.": "The folder has no products yet. Click Add products to choose some.",
+  "Mã đơn, sản phẩm, người mua, người bán...": "Order code, product, buyer, seller...",
+  "Đơn các seller mua qua chợ để giao cho khách trong bot của họ. Số tiền là tiền trừ từ ví chợ của người mua.": "Orders sellers bought through the market to deliver to customers in their bots. The amount is what was taken from the buyer's market wallet."
 }
