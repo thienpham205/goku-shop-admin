@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from app.services.providers import PROVIDERS, vnd_price
 from app.services.supplier import CatalogError
 
-from .common import fail
+from .common import fail, parse_markup
 from .context import Workspace, operator
 from .users import source_items
 
@@ -18,6 +18,10 @@ router = APIRouter()
 class ProviderKey(BaseModel):
     key: str = Field("", max_length=300)
     forget: bool = False
+
+
+class SourceMarkup(BaseModel):
+    markup: str = Field(max_length=12)
 
 
 def kind_or_404(kind):
@@ -39,8 +43,10 @@ def source(kind: str, work: Workspace = Depends(operator)):
     with work.market() as market:
         state, rate = market.provider_state(kind), market.deposit_settings()["rate"]
         products, items = state.pop("products"), source_items(market, kind)
+        markup = market.markups().get(kind, 0)
     prices = {f"{kind}:{product['sku']}": product["price"] for product in products}
     return {"name": provider.name, "currency": provider.currency, "rate": rate, **state, "products": len(products),
+            "markup": markup,
             # an empty balance is 0 đ; without a rate it cannot be told in VND
             "balance_vnd": (vnd_price(state["balance"], provider.currency, rate) or 0)
                            if state["balance"] is not None and (rate or provider.currency == "VND") else None,
@@ -66,6 +72,23 @@ def save(kind: str, body: ProviderKey, work: Workspace = Depends(operator)):
         except CatalogError as error:
             market.configure_provider(kind, previous, work.account.username)
             fail(400, f"Chưa lưu: nguồn chưa nhận khóa này ({error}).")
+
+
+@router.put("/sources/{kind}/markup")
+def save_markup(kind: str, body: SourceMarkup, work: Workspace = Depends(operator)):
+    """The percentage every product of a source ("main": the main one) is sold over its price there."""
+    kind = None if kind == "main" else kind
+    if kind:
+        kind_or_404(kind)
+    try:
+        markup = parse_markup(body.markup)
+    except ValueError as error:
+        fail(400, str(error))
+    with work.market() as market:
+        if not (market.provider_key(kind) if kind else market.source_settings()["key"]):
+            fail(400, "Chưa lưu khóa API của nguồn này.")
+        market.set_source_markup(kind, markup)
+    return {"markup": markup}
 
 
 @router.post("/sources/{kind}/sync")

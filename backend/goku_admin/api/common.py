@@ -98,6 +98,17 @@ def parse_price(value, *, optional=False):
     return int(value)
 
 
+def parse_markup(value, *, optional=False):
+    """A percentage over the source price, like 10, 12.5 or 12,5; returned in hundredths of a percent."""
+    value = (value or "").strip().removesuffix("%").strip().replace(",", ".")
+    if optional and not value:
+        return None
+    if not re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,2})?", value) or float(value) > 1000:
+        raise ValueError("Phần trăm lợi nhuận cần từ 0 đến 1000, tối đa 2 chữ số thập phân.")
+    whole, _, rest = value.partition(".")
+    return int(whole) * 100 + int(rest.ljust(2, "0"))
+
+
 def money_label(amount, currency="vnd"):
     """An amount as its buyer paid it: VND, or USDT cents from a Global bot."""
     return f"{amount / 100:,.2f} USDT" if currency == "usdt" else vnd(amount)

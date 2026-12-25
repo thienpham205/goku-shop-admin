@@ -46,6 +46,7 @@ type Provider = {
   balance_vnd: number | null;
   error: string;
   products: number;
+  markup: number;
   items: Item[];
 };
 
@@ -84,7 +85,7 @@ function ProviderPanel({ kind, run, done }: { kind: string; run: Run; done: () =
       }
     >
       <p className="context">
-        Gói của nguồn này nằm chung trên chợ với các nguồn khác, dưới tên Nguồn hàng. Đặt giá chợ cao hơn giá nguồn để hưởng phần chênh. Khi khách mua,
+        Gói của nguồn này nằm chung trên chợ với các nguồn khác, dưới tên Nguồn hàng. Đặt % lợi nhuận ở dưới để hưởng phần chênh. Khi khách mua,
         bot mua ở nguồn bằng khóa này (trừ tiền thật ở nguồn) rồi trừ giá chợ ở ví chợ của seller. Tự đồng bộ 5 phút một lần
         {data.synced ? `, lần gần nhất ${dateLabel(data.synced)}` : ""}.
         {data.currency !== "VND" && data.rate > 0 && ` Giá ${data.currency} quy ra VND theo tỷ giá ví chợ: ${group(data.rate)} đ.`}
@@ -107,7 +108,7 @@ function ProviderPanel({ kind, run, done }: { kind: string; run: Run; done: () =
           <button>Lưu khóa</button>
         </div>
       </form>
-      {data.key && <SourceTable items={data.items} tab={kind} currency={data.currency} run={run} reload={reload} />}
+      {data.key && <SourceTable items={data.items} markup={data.markup} tab={kind} currency={data.currency} run={run} reload={reload} />}
     </Panel>
   );
 }
@@ -118,6 +119,7 @@ type Item = {
   brand: string;
   price: number;
   own_price: number | null;
+  own_markup: number | null;
   hidden: boolean;
   source_price: number | null;
   amount?: string | null;
@@ -125,13 +127,35 @@ type Item = {
   resellers: { account: string; bot: string }[];
 };
 
-/** What a source has on the market, by brand, with the admin's price for each. */
-function SourceTable({ items, tab, currency, run, reload }: { items: Item[]; tab: string; currency?: string; run: Run; reload: () => void }) {
+/** Hundredths of a percent as typed: 1250 is "12,5". */
+const percent = (markup: number) => String(markup / 100).replace(".", ",");
+const custom = (item: Item) => item.own_price !== null || item.own_markup !== null;
+
+/** What a source has on the market, by brand, with the admin's profit on all of it and on each product. */
+function SourceTable({ items, markup, tab, currency, run, reload }: { items: Item[]; markup: number; tab: string; currency?: string; run: Run; reload: () => void }) {
   const [term, setTerm] = useState("");
   const [params] = useSearchParams();
   const brand = params.get("brand") ?? "";
   return (
     <>
+      <form
+        className="config-form source-markup"
+        key={markup}
+        onSubmit={(event) => {
+          event.preventDefault();
+          run(() => put(`/sources/${tab || "main"}/markup`, { markup: formValues(event.currentTarget).markup ?? "" }), "Đã áp dụng lợi nhuận chung.", reload);
+        }}
+      >
+        <label>
+          Lợi nhuận chung của nguồn này (%)
+          <input name="markup" defaultValue={percent(markup)} inputMode="decimal" maxLength={8} required />
+        </label>
+        <button>Áp dụng</button>
+        <p className="context">
+          Giá chợ = giá nguồn + % này, tự tăng giảm theo giá nguồn. Gói đã đặt % hoặc giá riêng ở bảng dưới giữ mức riêng. Seller nào đang bán thấp
+          hơn giá chợ mới thì gói đó tạm ẩn trong bot của họ cho đến khi họ tăng giá bán.
+        </p>
+      </form>
       <label className="search source-search">
         <Icon name="search" />
         <input aria-label="Tìm gói nguồn" placeholder="Nhập tên gói nguồn…" value={term} onChange={(event) => setTerm(event.target.value)} />
@@ -144,7 +168,7 @@ function SourceTable({ items, tab, currency, run, reload }: { items: Item[]; tab
         // a source lists hundreds of products: show the ones the admin looks for, priced or hidden ones first
         rows={items
           .filter((item) => (!brand || item.brand === brand) && (!term || searchText(item.name).includes(searchText(term))))
-          .sort((a, b) => Number(b.hidden || b.own_price !== null) - Number(a.hidden || a.own_price !== null) || b.resellers.length - a.resellers.length)
+          .sort((a, b) => Number(b.hidden || custom(b)) - Number(a.hidden || custom(a)) || b.resellers.length - a.resellers.length)
           .slice(0, brand || term ? 100 : 20)
           .map((item) => [
           <>
@@ -159,17 +183,22 @@ function SourceTable({ items, tab, currency, run, reload }: { items: Item[]; tab
           </>,
           <form
             className="inline-price"
-            key={`${item.id}:${item.price}`}
+            key={`${item.id}:${item.price}:${item.own_price}:${item.own_markup}`}
             onSubmit={(event) => {
               event.preventDefault();
-              const price = formValues(event.currentTarget).price ?? "";
-              run(() => put(`/wallets/source/${item.id}/price`, { price }), price ? "Đã lưu giá chợ." : "Đã về giá nguồn.", reload);
+              const { value = "", unit = "markup" } = formValues(event.currentTarget);
+              run(() => put(`/wallets/source/${item.id}/price`, { [unit]: value }), value ? "Đã lưu giá chợ." : "Đã về lợi nhuận chung.", reload);
             }}
           >
-            <input name="price" defaultValue={item.own_price ? group(item.own_price) : ""} inputMode="numeric" maxLength={14}
-              placeholder={item.source_price ? group(item.source_price) : "Giá nguồn"} aria-label={`Giá chợ của ${item.name}`} />
+            <input name="value" inputMode="decimal" maxLength={14} placeholder={percent(markup)} aria-label={`Lợi nhuận hoặc giá chợ của ${item.name}`}
+              defaultValue={item.own_price !== null ? group(item.own_price) : item.own_markup !== null ? percent(item.own_markup) : ""} />
+            <select name="unit" defaultValue={item.own_price !== null ? "price" : "markup"} aria-label={`Cách tính giá chợ của ${item.name}`}>
+              <option value="markup">% lợi nhuận</option>
+              <option value="price">đ cố định</option>
+            </select>
             <button className="outline-button">Lưu</button>
             <small>Đang bán {vnd(item.price)}{item.source_price && item.price > item.source_price ? ` · lời ${vnd(item.price - item.source_price)}` : ""}</small>
+            <small>{item.own_price !== null ? "Giá cố định riêng" : item.own_markup !== null ? `Lợi nhuận riêng ${percent(item.own_markup)}%` : `Theo lợi nhuận chung ${percent(markup)}%`}</small>
           </form>,
           item.resellers.length ? (
             <div className="seller-list">
@@ -217,6 +246,7 @@ type Source = {
   balance: number | null;
   error: string;
   earned: number;
+  markup: number;
   items: Item[];
 };
 
@@ -267,8 +297,7 @@ function SourcePanel({ run }: { run: ReturnType<typeof useNotice>["run"] }) {
       }
     >
       <p className="context">
-        Mọi gói của nguồn hàng hiện trên chợ dưới tên Nguồn hàng. Giá chợ mặc định bằng giá nguồn; đặt giá chợ cao hơn ở bảng dưới để hưởng phần
-        chênh. Seller lấy gói xuống treo và tự đặt giá bán. Khi khách mua, hệ thống mua ở nguồn bằng khóa này (trừ số dư tại nguồn đúng giá nguồn)
+        Mọi gói của nguồn hàng hiện trên chợ dưới tên Nguồn hàng. Đặt % lợi nhuận ở dưới để hưởng phần chênh. Seller lấy gói xuống treo và tự đặt giá bán. Khi khách mua, hệ thống mua ở nguồn bằng khóa này (trừ số dư tại nguồn đúng giá nguồn)
         rồi trừ giá chợ ở ví chợ của seller. Tự đồng bộ 5 phút một lần
         {data.synced ? `, lần gần nhất ${dateLabel(data.synced)}` : ""}.
       </p>
@@ -293,7 +322,7 @@ function SourcePanel({ run }: { run: ReturnType<typeof useNotice>["run"] }) {
           <button>Lưu khóa</button>
         </div>
       </form>
-      {data.key && <SourceTable items={data.items} tab="" run={run} reload={reload} />}
+      {data.key && <SourceTable items={data.items} markup={data.markup} tab="" run={run} reload={reload} />}
     </Panel>
   );
 }

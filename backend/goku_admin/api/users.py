@@ -16,7 +16,7 @@ from app.services.supplier import CatalogError, fetch_balance
 
 from ..auth import USERNAME, add_user, password_hash
 from ..deposit_check import check_deposit
-from .common import PAGE_SIZE, REVENUE_STATES, fail, marks, parse_price
+from .common import PAGE_SIZE, REVENUE_STATES, fail, marks, parse_markup, parse_price
 from .context import Workspace, operator
 from .market import TRADE_STATES, TXID, deposit_json, ledger_label, withdrawal_json
 from .products import Visibility
@@ -91,7 +91,8 @@ class SourceKey(BaseModel):
 
 
 class SourcePrice(BaseModel):
-    price: str = Field("", max_length=20)  # empty sells at the source price
+    price: str = Field("", max_length=20)  # a fixed price; both empty follows the source's percentage
+    markup: str = Field("", max_length=12)
 
 
 class Payout(BaseModel):
@@ -338,7 +339,7 @@ def source_items(market, kind=None):
     for resale in market.db.execute("SELECT listing_id, reseller, bot FROM resales ORDER BY created"):
         resellers.setdefault(resale["listing_id"], []).append({"account": resale["reseller"], "bot": resale["bot"]})
     return [{"id": row["id"], "sku": row["sku"], "name": row["name"], "price": row["price"], "own_price": row["own_price"],
-             "hidden": bool(row["hidden"]),
+             "own_markup": row["own_markup"], "hidden": bool(row["hidden"]),
              # the brand the market page files it under
              "brand": row["category"] if row["category"] in BRAND_KEYS else BRANDS[product_brand(row["name"])],
              "source_price": unit_price(found[row["sku"]]) if row["sku"] in found else None,
@@ -354,7 +355,7 @@ def source(work: Workspace = Depends(operator)):
     with work.market() as market:
         settings = market.source_settings()
         fetched, products = market.source.load()
-        items = source_items(market)
+        items, markup = source_items(market), market.markups().get(None, 0)
         earned = market.balance(settings["seller"]) if settings["seller"] else 0
     balance, error = None, ""
     if settings["key"]:
@@ -364,18 +365,18 @@ def source(work: Workspace = Depends(operator)):
             error = str(problem)
     return {"key": bool(settings["key"]), "seller": settings["seller"], "synced": settings["synced"] or None,
             "fetched": fetched, "products": len(products or ()), "listed": len(items), "balance": balance, "error": error,
-            "earned": earned, "items": items}
+            "earned": earned, "markup": markup, "items": items}
 
 
 @router.put("/wallets/source/{listing_id}/price")
 def source_price(listing_id: int, body: SourcePrice, work: Workspace = Depends(operator)):
     """The market price shops pay for a source product; the admin keeps what it adds over the source price."""
     try:
-        price = parse_price(body.price, optional=True)
+        price, markup = parse_price(body.price, optional=True), parse_markup(body.markup, optional=True)
     except ValueError as error:
         fail(400, str(error))
     with work.market() as market:
-        sold = market.set_source_price(listing_id, price)
+        sold = market.set_source_price(listing_id, price, markup)
     if sold is None:
         fail(404, "Không tìm thấy sản phẩm nguồn.")
     return {"price": sold}

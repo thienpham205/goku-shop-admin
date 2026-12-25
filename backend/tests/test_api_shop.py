@@ -293,12 +293,24 @@ class ShopApiTests(ShopTestCase):
         item = state["items"][0]
         self.assertEqual((item["name"], item["stock"], item["amount"], item["source_price"], item["price"], item["brand"]),
                          ("ChatGPT Plus", 3, "4.2", 105_000, 105_000, "ChatGPT"))
+        markup = "/api/sources/sson/markup"
+        for wrong in ("", "abc", "-5", "1001", "1.234"):
+            self.call("PUT", markup, {"markup": wrong}, expected=400)
+        self.call("PUT", "/api/sources/nope/markup", {"markup": "10"}, expected=404)
+        self.call("PUT", "/api/sources/main/markup", {"markup": "10"}, expected=400)  # no key saved there
+        self.assertEqual(self.call("PUT", markup, {"markup": "12,5"}), {"markup": 1_250})
+        state = self.get("/api/sources/sson")
+        self.assertEqual((state["markup"], state["items"][0]["price"], state["items"][0]["own_markup"]), (1_250, 118_125, None))
+        self.assertEqual(self.call("PUT", f"/api/wallets/source/{item['id']}/price", {"markup": "20%"}), {"price": 126_000})
+        self.assertEqual(self.get("/api/sources/sson")["items"][0]["own_markup"], 2_000)
         self.call("PUT", f"/api/wallets/source/{item['id']}/price", {"price": "120.000"})
         self.assertEqual(self.get("/api/wallets/source")["items"], [])  # the main source's tab keeps to its own goods
 
         self.login("owner", "owner-password")  # a shop finds it in the one market, beside the main source's goods
+        self.call("PUT", markup, {"markup": "0"}, expected=404)  # only the operator
         listing = next(row for row in self.get("/api/market/listings") if row["id"] == item["id"])
         self.assertEqual((listing["source"], listing["price"], listing["stock"]), (True, 120_000, 3))
+        self.assertNotIn("markup", json.dumps(listing))  # nor what the admin earns on it
         self.assertNotIn("sson", json.dumps(listing).lower())  # nor which supplier the admin buys it from
 
         with closing(Market(self.registry.root / "market.sqlite3")) as market, market.db:

@@ -653,4 +653,8 @@ button.tag:hover { transform: none; box-shadow: none; text-decoration: underline
 .inline-price { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .inline-price input { width: 130px; }
 .inline-price small { flex-basis: 100%; }
+.inline-price select { width: auto; }
+.source-markup { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-top: 26px; }
+.source-markup input { width: 160px; }
+.source-markup .context { flex-basis: 100%; margin: 0; }
 .source-search { display: block; margin: 26px 0 14px; }
