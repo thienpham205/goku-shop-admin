@@ -11,6 +11,7 @@ import re
 from app.bot.navigation import BRAND_KEYS, BRANDS, product_brand, search_text
 from app.services.market import SOURCE, provider_kind, unit_price
 from app.services.payments.binance import ADDRESS, PAY_ID, BinanceError
+from app.services.providers import PROVIDERS
 from app.services.supplier import CatalogError, fetch_balance
 
 from ..auth import USERNAME, add_user, password_hash
@@ -262,6 +263,14 @@ def wallets(work: Workspace = Depends(operator)):
                     for row in market.holds()]}
 
 
+def supplier_name(database, sku):
+    """Where the goods of a market order came from: one of the admin's sources, or the seller's own stock."""
+    if database != SOURCE:
+        return "Kho người bán"
+    kind = provider_kind(sku)
+    return PROVIDERS[kind].name if kind else "Nguồn chính"
+
+
 @router.get("/wallets/trades")
 def trades(work: Workspace = Depends(operator), q: str = "", state: str = "", page: int = Query(1, ge=1, le=10_000_000)):
     """Every order one account bought from another (or from the source) through the market, newest first. The accounts
@@ -269,21 +278,23 @@ def trades(work: Workspace = Depends(operator), q: str = "", state: str = "", pa
     term, state = search_text(q[:100]), state if state in TRADE_STATES else ""
     with work.market() as market:
         market.db.create_function("shop_search", 1, lambda value: search_text(value or ""), deterministic=True)
+        market.db.create_function("supplier_name", 2, supplier_name, deterministic=True)
         found = """
             SELECT t.code, t.name, t.quantity, t.cost, t.state, t.created, t.reseller, t.seller,
-                   t.database=:source AS source, coalesce(r.bot, '') AS reseller_bot, coalesce(l.bot, '') AS seller_bot
+                   supplier_name(t.database, t.sku) AS supplier, coalesce(r.bot, '') AS reseller_bot, coalesce(l.bot, '') AS seller_bot
             FROM trades AS t LEFT JOIN listings AS l ON l.id = t.listing_id
             LEFT JOIN resales AS r ON r.listing_id = t.listing_id AND r.reseller = t.reseller
             WHERE (:state='' OR t.state=:state) AND (:term='' OR instr(shop_search(
                 t.code || ' ' || t.name || ' ' || t.reseller || ' ' || t.seller || ' ' || coalesce(r.bot, '') || ' ' || coalesce(l.bot, '')
+                || ' ' || supplier_name(t.database, t.sku)
             ), :term) > 0)
         """
-        params = {"source": SOURCE, "state": state, "term": term}
+        params = {"state": state, "term": term}
         rows = market.db.execute(f"{found} ORDER BY t.created DESC, t.rowid DESC LIMIT :size OFFSET :skip",
                                  params | {"size": PAGE_SIZE + 1, "skip": (page - 1) * PAGE_SIZE}).fetchall()
         totals = {row[0]: {"count": row[1], "cost": row[2]}
                   for row in market.db.execute(f"SELECT state, count(*), sum(cost) FROM ({found}) GROUP BY state", params)}
-    return {"rows": [dict(row) | {"source": bool(row["source"]), "state_label": TRADE_STATES[row["state"]]} for row in rows[:PAGE_SIZE]],
+    return {"rows": [dict(row) | {"state_label": TRADE_STATES[row["state"]]} for row in rows[:PAGE_SIZE]],
             "more": len(rows) > PAGE_SIZE, "states": TRADE_STATES,
             "totals": {key: totals.get(key, {"count": 0, "cost": 0}) for key in TRADE_STATES}}
 

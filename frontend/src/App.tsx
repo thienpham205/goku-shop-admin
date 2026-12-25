@@ -15,7 +15,7 @@ import { Revenue } from "./pages/Revenue";
 import { SecurityPage } from "./pages/Security";
 import { Settings } from "./pages/Settings";
 import { Tools } from "./pages/Tools";
-import { UserDetail, Users, Wallets } from "./pages/Users";
+import { Trades, UserDetail, Users, Wallets } from "./pages/Users";
 import { Sources } from "./pages/Sources";
 import { VisitorDetail, Visitors } from "./pages/Visitors";
 import { type Session, SessionContext } from "./session";
@@ -105,6 +105,7 @@ function OperatorRoutes() {
       <Route path="/" element={<Users />} />
       <Route path="/users/:username" element={<UserDetail />} />
       <Route path="/wallets" element={<Wallets />} />
+      <Route path="/orders" element={<Trades />} />
       <Route path="/sources" element={<Sources />} />
       <Route path="/security" element={<SecurityPage />} />
       <Route path="*" element={<NotFound />} />

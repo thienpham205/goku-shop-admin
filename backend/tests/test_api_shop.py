@@ -301,7 +301,17 @@ class ShopApiTests(ShopTestCase):
         self.assertEqual((listing["source"], listing["price"], listing["stock"]), (True, 120_000, 3))
         self.assertNotIn("sson", json.dumps(listing).lower())  # nor which supplier the admin buys it from
 
-        self.login("fixture", "fixture-password")
+        with closing(Market(self.registry.root / "market.sqlite3")) as market, market.db:
+            market.db.executemany("""
+                INSERT INTO trades (reseller, code, listing_id, seller, database, sku, name, quantity, cost, state, created)
+                VALUES ('owner', ?, ?, 'fixture', 'source', ?, 'ChatGPT Plus', 1, 120000, 'done', ?)
+            """, [("TMS1", item["id"], "sson:7", 1), ("TMS2", 0, "gpt-main", 2)])
+        self.assertNotIn("sson", json.dumps(self.get("/api/market/trades")).lower())
+
+        self.login("fixture", "fixture-password")  # only the operator's list names the supplier, and finds orders by it
+        self.assertEqual([(row["code"], row["supplier"]) for row in self.get("/api/wallets/trades")["rows"]],
+                         [("TMS2", "Nguồn chính"), ("TMS1", "Em store (SSON)")])
+        self.assertEqual([row["code"] for row in self.get("/api/wallets/trades?q=sson")["rows"]], ["TMS1"])
         self.call("PUT", "/api/sources/sson", {"key": "", "forget": True})
         self.assertEqual(self.get("/api/sources/sson")["items"][0]["stock"], 0)
 
@@ -873,9 +883,9 @@ class ShopApiTests(ShopTestCase):
         self.get("/api/wallets/trades", expected=404)  # only the operator sees every shop's orders
         self.login("fixture", "fixture-password")
         orders = self.get("/api/wallets/trades")
-        self.assertEqual([(row["code"], row["reseller"], row["reseller_bot"], row["seller"], row["seller_bot"], row["cost"], row["source"])
+        self.assertEqual([(row["code"], row["reseller"], row["reseller_bot"], row["seller"], row["seller_bot"], row["cost"], row["supplier"])
                           for row in orders["rows"]],
-                         [(code, "owner", "ExampleShopBot", "ctv1", "SellerBot", 31_000, False) for code in (second["code"], order["code"])])
+                         [(code, "owner", "ExampleShopBot", "ctv1", "SellerBot", 31_000, "Kho người bán") for code in (second["code"], order["code"])])
         self.assertEqual((orders["totals"]["done"], orders["totals"]["taking"], orders["more"]),
                          ({"count": 2, "cost": 62_000}, {"count": 0, "cost": 0}, False))
         self.assertNotIn("a1|p", str(orders))  # the accounts handed over stay with the shops

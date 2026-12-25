@@ -381,7 +381,7 @@ type Trade = {
   reseller_bot: string;
   seller: string;
   seller_bot: string;
-  source: boolean;
+  supplier: string;
 };
 
 const TradeAccount = ({ username, bot }: { username: string; bot: string }) => (
@@ -395,86 +395,89 @@ const TradeAccount = ({ username, bot }: { username: string; bot: string }) => (
   </>
 );
 
-/** Every order the sellers bought through the market. */
-function MarketTrades() {
+/** Every order the sellers bought through the market, and the supplier its goods came from. */
+export function Trades() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const filters = { tab: "trades", q: params.get("q") ?? "", state: params.get("state") ?? "" };
+  const filters = { q: params.get("q") ?? "", state: params.get("state") ?? "" };
   const page = Math.max(1, Number(params.get("page")) || 1);
   const { data, error, status, reload } = useApi<{
     rows: Trade[];
     more: boolean;
     states: Record<string, string>;
     totals: Record<"taking" | "done" | "failed", { count: number; cost: number }>;
-  }>("/wallets/trades" + query({ q: filters.q, state: filters.state, page }));
+  }>("/wallets/trades" + query({ ...filters, page }));
   if (!data) return <Pending error={error} status={status} />;
 
   const filtered = filters.q || filters.state;
   const total = ({ count, cost }: { count: number; cost: number }) => `${count} · ${vnd(cost)}`;
   return (
-    <Panel
-      title="Đơn hàng chợ"
-      controls={
-        <form
-          className="filters"
-          key={filters.q + "|" + filters.state}
-          onSubmit={(event) => {
-            event.preventDefault();
-            navigate("/wallets" + query({ tab: "trades", ...formValues(event.currentTarget) }));
-          }}
-        >
-          <label className="search">
-            <Icon name="search" />
-            <input name="q" type="search" aria-label="Tìm kiếm đơn hàng" defaultValue={filters.q} placeholder="Mã đơn, sản phẩm, người mua, người bán..." />
-          </label>
-          <label className="page-limit">
-            Trạng thái{" "}
-            <select name="state" defaultValue={filters.state}>
-              <option value="">Tất cả</option>
-              {Object.entries(data.states).map(([key, label]) => (
-                <option key={key} value={key}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <button>Lọc</button>
-          <button type="button" className="outline-button" onClick={reload}>
-            Làm mới
-          </button>
-          {filtered && (
-            <Link className="quiet-link" to="/wallets?tab=trades">
-              Bỏ lọc
-            </Link>
-          )}
-        </form>
-      }
-      summary={
-        <Metrics label="Tổng quan theo bộ lọc">
-          <Metric label="Hoàn tất" value={total(data.totals.done)} icon="receipt" tone="tone-green" />
-          <Metric label="Chờ người bán giao" value={total(data.totals.taking)} icon="clock" tone="tone-gold" />
-          <Metric label="Thất bại · đã hoàn" value={total(data.totals.failed)} icon="receipt" tone="tone-blue" />
-        </Metrics>
-      }
-    >
-      <p className="context">Đơn các seller mua qua chợ để giao cho khách trong bot của họ. Số tiền là tiền trừ từ ví chợ của người mua.</p>
-      <Table
-        columns={["Thời gian", "Mã đơn", "Người mua", "Người bán", "Sản phẩm", "SL", "Số tiền", "Trạng thái"]}
-        empty={filtered ? "Không có đơn hàng phù hợp." : "Chưa có đơn hàng chợ nào."}
-        kind="market-trades"
-        rows={data.rows.map((row) => [
-          dateLabel(row.created),
-          <code>{row.code}</code>,
-          <TradeAccount username={row.reseller} bot={row.reseller_bot} />,
-          row.source ? <span className="tag">Nguồn hàng</span> : <TradeAccount username={row.seller} bot={row.seller_bot} />,
-          row.name,
-          row.quantity,
-          <span className="number">{vnd(row.cost)}</span>,
-          <Status text={row.state_label} tone={row.state === "done" ? "success" : row.state === "failed" ? "" : "attention"} />,
-        ])}
-      />
-      <Pager page={page} more={data.more} to={(target) => "/wallets" + query({ ...filters, page: target })} />
-    </Panel>
+    <>
+      <PageHeading title="Đơn hàng">Đơn các seller mua qua chợ để giao cho khách trong bot của họ. Số tiền là tiền trừ từ ví chợ của người mua.</PageHeading>
+      <Panel
+        title="Đơn hàng chợ"
+        controls={
+          <form
+            className="filters"
+            key={filters.q + "|" + filters.state}
+            onSubmit={(event) => {
+              event.preventDefault();
+              navigate("/orders" + query(formValues(event.currentTarget)));
+            }}
+          >
+            <label className="search">
+              <Icon name="search" />
+              <input name="q" type="search" aria-label="Tìm kiếm đơn hàng" defaultValue={filters.q} placeholder="Mã đơn, sản phẩm, người mua, nguồn hàng..." />
+            </label>
+            <label className="page-limit">
+              Trạng thái{" "}
+              <select name="state" defaultValue={filters.state}>
+                <option value="">Tất cả</option>
+                {Object.entries(data.states).map(([key, label]) => (
+                  <option key={key} value={key}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button>Lọc</button>
+            <button type="button" className="outline-button" onClick={reload}>
+              Làm mới
+            </button>
+            {filtered && (
+              <Link className="quiet-link" to="/orders">
+                Bỏ lọc
+              </Link>
+            )}
+          </form>
+        }
+        summary={
+          <Metrics label="Tổng quan theo bộ lọc">
+            <Metric label="Hoàn tất" value={total(data.totals.done)} icon="receipt" tone="tone-green" />
+            <Metric label="Chờ người bán giao" value={total(data.totals.taking)} icon="clock" tone="tone-gold" />
+            <Metric label="Thất bại · đã hoàn" value={total(data.totals.failed)} icon="receipt" tone="tone-blue" />
+          </Metrics>
+        }
+      >
+        <Table
+          columns={["Thời gian", "Mã đơn", "Người mua", "Người bán", "Nguồn hàng", "Sản phẩm", "SL", "Số tiền", "Trạng thái"]}
+          empty={filtered ? "Không có đơn hàng phù hợp." : "Chưa có đơn hàng chợ nào."}
+          kind="market-trades"
+          rows={data.rows.map((row) => [
+            dateLabel(row.created),
+            <code>{row.code}</code>,
+            <TradeAccount username={row.reseller} bot={row.reseller_bot} />,
+            <TradeAccount username={row.seller} bot={row.seller_bot} />,
+            <span className="tag">{row.supplier}</span>,
+            row.name,
+            row.quantity,
+            <span className="number">{vnd(row.cost)}</span>,
+            <Status text={row.state_label} tone={row.state === "done" ? "success" : row.state === "failed" ? "" : "attention"} />,
+          ])}
+        />
+        <Pager page={page} more={data.more} to={(target) => "/orders" + query({ ...filters, page: target })} />
+      </Panel>
+    </>
   );
 }
 
@@ -482,7 +485,6 @@ function MarketTrades() {
 const WALLET_TABS = [
   ["", "Nạp ví chợ"],
   ["withdrawals", "Yêu cầu rút"],
-  ["trades", "Đơn hàng"],
   ["balances", "Số dư ví chợ"],
   ["holds", "Giữ tiền bảo hành"],
   ["settings", "Cấu hình nạp"],
@@ -710,7 +712,6 @@ export function Wallets() {
         />
       </Panel>
       )}
-      {tab === "trades" && <MarketTrades />}
       {tab === "balances" && (
       <Panel title="Số dư ví chợ">
         <Table

@@ -21,6 +21,7 @@ export const SHOP_NAVIGATION: [string, string, string][] = [
 const ADMIN_NAVIGATION: [string, string, string][] = [
   ["/", "Người dùng", "person"],
   ["/wallets", "Ví chợ", "safe"],
+  ["/orders", "Đơn hàng", "receipt"],
   ["/sources", "Nguồn hàng", "stock"],
   ["/security", "Bảo mật", "shield"],
 ];
