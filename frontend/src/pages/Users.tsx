@@ -2,7 +2,7 @@ import { type FormEvent, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { get, post, put, query, useApi } from "../api";
-import { ask, Details, Icon, Metric, Metrics, Notice, PageHeading, Pager, Panel, Pending, Status, Table, Tabs, useNotice } from "../components/ui";
+import { ask, Details, Icon, Metric, Metrics, Notice, PageHeading, Pager, Panel, Pending, Status, Table, Tabs, useModal, useNotice } from "../components/ui";
 import { dateLabel, formValues, group, optionalVnd, vnd } from "../format";
 import { type Deposit, Txid, type Withdrawal } from "./Market";
 
@@ -69,6 +69,54 @@ function WalletButtons({ username, balance, run, done }: { username: string; bal
         Trừ tiền
       </button>
     </>
+  );
+}
+
+type Wallet = { balance: number; history: { created: number; kind: string; delta: number; note: string }[] };
+
+const WalletHistory = ({ rows }: { rows: Wallet["history"] }) => (
+  <Table
+    columns={["Thời gian", "Loại", "Số tiền", "Ghi chú"]}
+    empty="Chưa có giao dịch."
+    kind="market-ledger"
+    rows={rows.map((row) => [
+      dateLabel(row.created),
+      row.kind,
+      <span className="number">
+        {row.delta > 0 ? "+" : ""}
+        {vnd(row.delta)}
+      </span>,
+      row.note,
+    ])}
+  />
+);
+
+/** One account's latest wallet entries, read only when the dialog opens. */
+function HistoryDialog({ username, close }: { username: string; close: () => void }) {
+  const dialog = useModal();
+  const { data, error, status } = useApi<{ wallet: Wallet }>(`/users/${encodeURIComponent(username)}`);
+  return (
+    <dialog ref={dialog} className="dialog dialog-wide" aria-labelledby="history-title" onClose={close}>
+      <div className="dialog-body">
+        <div className="dialog-head">
+          <h2 id="history-title">Lịch sử ví chợ · {username}</h2>
+          <button type="button" className="secondary" aria-label="Đóng" onClick={() => dialog.current?.close()}>
+            ×
+          </button>
+        </div>
+        {data ? (
+          <>
+            <p>
+              Số dư: <strong className="number">{vnd(data.wallet.balance)}</strong>
+            </p>
+            <WalletHistory rows={data.wallet.history} />
+            <small>Hiện tối đa 200 giao dịch gần nhất.</small>
+          </>
+        ) : (
+          <Pending error={error} status={status} />
+        )}
+      </div>
+    </dialog>
   );
 }
 
@@ -211,15 +259,7 @@ export function UserDetail() {
   const path = `/users/${encodeURIComponent(username)}`;
   const { data, error, status, reload } = useApi<
     Entry & {
-      wallet: {
-        balance: number;
-        history: {
-          created: number;
-          kind: string;
-          delta: number;
-          note: string;
-        }[];
-      };
+      wallet: Wallet;
     }
   >(path);
   const { notice, run } = useNotice();
@@ -313,20 +353,7 @@ export function UserDetail() {
         <div className="visitor-row-actions">
           <WalletButtons username={data.username} balance={data.wallet.balance} run={run} done={reload} />
         </div>
-        <Table
-          columns={["Thời gian", "Loại", "Số tiền", "Ghi chú"]}
-          empty="Chưa có giao dịch."
-          kind="market-ledger"
-          rows={data.wallet.history.map((row) => [
-            dateLabel(row.created),
-            row.kind,
-            <span className="number">
-              {row.delta > 0 ? "+" : ""}
-              {vnd(row.delta)}
-            </span>,
-            row.note,
-          ])}
-        />
+        <WalletHistory rows={data.wallet.history} />
       </Panel>
     </>
   );
@@ -502,6 +529,7 @@ export function Wallets() {
   const { data, error, status, reload } = useApi<Wallets>("/wallets");
   const { notice, run } = useNotice();
   const [checks, setChecks] = useState<Record<number, Check>>({});
+  const [history, setHistory] = useState("");
   const [params] = useSearchParams();
   const tab = WALLET_TABS.some(([key]) => key === params.get("tab")) ? params.get("tab")! : "";
   if (!data) return <Pending error={error} status={status} />;
@@ -762,9 +790,13 @@ export function Wallets() {
             </>,
             <div className="visitor-row-actions">
               <WalletButtons username={row.username} balance={row.balance} run={run} done={reload} />
+              <button className="outline-button tone-view" onClick={() => setHistory(row.username)}>
+                Lịch sử
+              </button>
             </div>,
           ])}
         />
+        {history && <HistoryDialog username={history} close={() => setHistory("")} />}
       </Panel>
       )}
       {tab === "holds" && (

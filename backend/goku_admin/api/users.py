@@ -171,8 +171,8 @@ def user(username: str, work: Workspace = Depends(operator)):
     entry = entry_or_404(work, username)
     with work.market() as market:
         entry["wallet"] = {"balance": market.balance(username), "history": [
-            {"created": row["created"], "kind": ledger_label(row), "delta": row["delta"], "note": row["note"]}
-            for row in market.history(username, 30)]}
+            {"created": row["created"], "kind": ledger_label(row), "delta": row["delta"],
+             "note": row["note"] or row["reference"]} for row in market.history(username)]}
         entry["fee"] = market.fee(username)
     return entry
 
