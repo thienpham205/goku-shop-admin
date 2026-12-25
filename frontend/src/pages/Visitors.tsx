@@ -23,10 +23,10 @@ type Preview = { amount: number; description: string; values: Record<string, str
 type Run = ReturnType<typeof useNotice>["run"];
 
 /** The customer's partner API key: Xem makes it on first use, Đổi makes a new one and the old one stops working. */
-async function showKey(run: Run, buyer: number, renew: boolean, done: () => void) {
+async function showKey(run: Run, buyer: number, currency: string, renew: boolean, done: () => void) {
   if (renew && (await ask("Đổi API key? Key cũ ngừng hoạt động ngay, khách phải dùng key mới.", { title: "Đổi API key", confirm: "Đổi key" })) === null) return;
   await run(async () => {
-    const { key, endpoint } = await post<{ key: string; endpoint: string }>(`/visitors/${buyer}/api-key`, { renew });
+    const { key, endpoint } = await post<{ key: string; endpoint: string }>(`/visitors/${buyer}/api-key`, { renew, currency });
     await ask(
       <>
         <p>Gửi key này cho khách. Khách mua bằng số dư ví của mình, bot giao hàng như đơn mua trong Telegram.</p>
@@ -36,10 +36,15 @@ async function showKey(run: Run, buyer: number, renew: boolean, done: () => void
             Sao chép key
           </button>
         </div>
-        <small>
-          Gửi kèm header <code>X-API-Key</code> tới <code>{endpoint}</code>: <code>GET /me</code> (số dư), <code>GET /products</code>,{" "}
-          <code>POST /orders</code> {"{product, quantity}"}, <code>GET /orders/&lt;mã đơn&gt;</code> (trạng thái, hàng đã giao).
-        </small>
+        <p>
+          Địa chỉ API: <code className="api-key">{endpoint}</code>
+        </p>
+        <p>
+          <a href="/api-docs" target="_blank" rel="noreferrer">
+            Xem hướng dẫn API
+          </a>
+        </p>
+        <small>Khách cũng tự lấy và đổi key được bằng lệnh /api trong bot.</small>
       </>,
       { title: "API key của khách", confirm: "Xong" },
     );
@@ -369,11 +374,11 @@ function VisitorList({ view }: { view: string }) {
             <code>{row.buyer}</code>,
             dateLabel(row.seen ?? null),
             <div className="visitor-row-actions">
-              <button className="outline-button" title="Xem API key" onClick={() => showKey(run, row.buyer, false, reload)}>
+              <button className="outline-button" title="Xem API key" onClick={() => showKey(run, row.buyer, row.currency ?? "vnd", false, reload)}>
                 Xem
               </button>
               {row.has_key && (
-                <button className="secondary" title="Đổi API key" onClick={() => showKey(run, row.buyer, true, reload)}>
+                <button className="secondary" title="Đổi API key" onClick={() => showKey(run, row.buyer, row.currency ?? "vnd", true, reload)}>
                   Đổi
                 </button>
               )}

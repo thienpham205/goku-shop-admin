@@ -2,6 +2,12 @@
 import { Link } from "react-router-dom";
 
 const KEY = "language";
+// The bots link here in their customer's language.
+const asked = new URLSearchParams(location.search).get("lang");
+if (asked === "vi" || asked === "en") {
+  localStorage.setItem(KEY, asked);
+  history.replaceState(null, "", location.pathname);
+}
 export const language = localStorage.getItem(KEY) === "en" ? "en" : "vi";
 document.documentElement.lang = language;
 

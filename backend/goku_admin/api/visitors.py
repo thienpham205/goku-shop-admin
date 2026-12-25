@@ -5,6 +5,7 @@ from decimal import ROUND_HALF_UP, Decimal, localcontext
 import json
 import re
 from time import time
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
@@ -45,6 +46,7 @@ class Promo(BaseModel):
 
 class ApiKey(BaseModel):
     renew: bool = False
+    currency: Literal["vnd", "usdt"] = "vnd"
 
 
 class Imported(BaseModel):
@@ -76,7 +78,7 @@ def visitor_rows(db, term, view, limit, offset, sort="", descending=True):
                (SELECT coalesce(sum(l.delta), 0) FROM wallet_ledger AS l WHERE l.buyer=c.user_id AND l.currency='vnd') AS balance,
                (SELECT coalesce(sum(l.delta), 0) FROM wallet_ledger AS l WHERE l.buyer=c.user_id AND l.currency='usdt') AS usdt,
                {SPENT} AS spent, EXISTS(SELECT 1 FROM bot_blocked AS b WHERE b.user_id=c.user_id) AS blocked, c.ctv,
-               c.promo, c.api_key IS NOT NULL AS has_key
+               c.promo, CASE {CURRENCY} WHEN 'usdt' THEN c.api_key_usdt ELSE c.api_key END IS NOT NULL AS has_key
         FROM bot_customers AS c
         WHERE (?='' OR instr(shop_search(c.display_name), ?) > 0 OR instr(shop_search(c.username), ?) > 0
                   OR instr(CAST(c.user_id AS TEXT), ?) > 0
@@ -219,10 +221,11 @@ def promo(buyer: int, body: Promo, work: Workspace = Depends(shop)):
 
 @router.post("/visitors/{buyer}/api-key")
 def api_key(buyer: int, body: ApiKey, work: Workspace = Depends(shop)):
-    """The customer's partner API key, made on first view; renew makes a new one and the old one stops working."""
+    """The customer's partner API key for one of its wallets, made on first view; renew makes a new one and the old one
+    stops working."""
     with work.store() as store:
         customer_or_404(store.db, buyer)
-        return {"key": store.api_key(buyer, work.account.username, body.renew), "endpoint": f"{work.site.origin}/api/partner"}
+        return {"key": store.api_key(buyer, work.account.username, body.renew, body.currency), "endpoint": f"{work.site.origin}/api/partner"}
 
 
 @router.post("/visitors/{buyer}/block")

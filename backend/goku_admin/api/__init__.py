@@ -53,8 +53,13 @@ def create_app(site):
         return response
 
     @app.exception_handler(RequestValidationError)
-    async def invalid(_, __):
-        return JSONResponse({"detail": "Dữ liệu gửi lên chưa hợp lệ."}, 400)
+    async def invalid(_, error):
+        return JSONResponse({"detail": "Dữ liệu gửi lên chưa hợp lệ.", "error": "invalid_request",
+                             "fields": sorted({str(item["loc"][-1]) for item in error.errors()})}, 400)
+
+    @app.exception_handler(partner.ApiError)
+    async def refused(_, error):
+        return JSONResponse({"detail": error.detail, "error": error.code}, error.status_code, error.headers)
 
     app.add_middleware(GZipMiddleware, minimum_size=1024)
     for module in (session, products, market, orders, visitors, revenue, notifications, broadcasts, tools, settings, bot,

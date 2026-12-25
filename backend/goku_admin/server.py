@@ -1,10 +1,13 @@
 """Start the admin site: the loopback port, and the public HTTPS site when PUBLIC_WEB_ORIGIN is set."""
 
 import asyncio
+from contextlib import closing
 from pathlib import Path
 import re
 
 import uvicorn
+
+from app.services.market import Market
 
 from . import ROOT, read_config
 from .api import create_app
@@ -51,6 +54,8 @@ def main():
         # One public site for everyone: the account decides between operator and shop workspace.
         sites.append(Site(auth=AdminAuth.from_config(values, tenants, public=True), public_origin=public_origin,
                           port=PUBLIC_PORT, **shared))
+        with closing(Market(tenants.root / "market.sqlite3")) as market:
+            market.set_web_origin(public_origin)  # the bots tell their customers where the partner API is
         print(f"Đăng nhập công khai · {public_origin}/", flush=True)
     print(f"Quản trị {shared['shop_name']} · http://127.0.0.1:{PORT}/", flush=True)
     asyncio.run(serve(sites))

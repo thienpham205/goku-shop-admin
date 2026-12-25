@@ -507,6 +507,13 @@ form:has(select[name="currency"] option[value="cny"]:checked) .rate-cny { displa
 .dialog-box { display: grid; gap: 4px; padding: 12px 14px; border: 2px solid var(--line); background: #f6f6f0; }
 .dialog-box small { display: block; color: var(--muted); }
 .api-key { overflow-wrap: anywhere; font-size: 0.85rem; }
+.api-docs { width: min(100%, 1000px); margin: 0 auto; padding: 24px 16px 40px; }
+.api-docs header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 22px; }
+.api-docs .panel > * + * { margin-top: 12px; }
+.api-docs ol { padding-left: 1.3em; }
+.api-docs .table { box-shadow: none; }
+.table-api code { overflow-wrap: anywhere; }
+.table-api td:first-child { width: 32%; }
 .dialog-trust { background: #e6f9ec; }
 .switch-row { display: flex !important; align-items: center; justify-content: space-between; gap: 14px; text-transform: none !important; letter-spacing: 0 !important; font-size: .95rem !important; }
 .switch-row small { display: block; margin-top: 4px; font-size: .8rem; font-weight: 500; }
