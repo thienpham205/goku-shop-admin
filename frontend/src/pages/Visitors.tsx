@@ -231,7 +231,7 @@ function VisitorList({ view }: { view: string }) {
   const { data, error, status, reload } = useApi<{
     rows: Visitor[];
     more: boolean;
-    count: number;
+    counts: { vn: number; global: number };
     balance: number;
     usdt: number;
     selected: { buyer: number; name: string; username: string; balance: number; usdt: number } | null;
@@ -343,8 +343,8 @@ function VisitorList({ view }: { view: string }) {
         summary={
           view === "" && (
             <Metrics label="Tổng quan ví">
-              <Metric label="Tổng số dư VND" value={<>{vnd(data.balance)}<small className="metric-note">{group(data.count)} người dùng</small></>} icon="deposit" tone="tone-green" />
-              <Metric label="Tổng số dư USDT" value={<>{cents(data.usdt)}<small className="metric-note">{group(data.count)} người dùng</small></>} icon="deposit" tone="tone-blue" />
+              <Metric label="Tổng số dư VND" value={<>{vnd(data.balance)}<small className="metric-note">{group(data.counts.vn)} khách bot Việt Nam</small></>} icon="deposit" tone="tone-green" />
+              <Metric label="Tổng số dư USDT" value={<>{cents(data.usdt)}<small className="metric-note">{group(data.counts.global)} khách bot Global</small></>} icon="deposit" tone="tone-blue" />
             </Metrics>
           )
         }

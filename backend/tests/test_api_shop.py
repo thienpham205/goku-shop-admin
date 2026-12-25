@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from app.bot.navigation import folder_design, folder_look
 from app.services.market import WAITING, Market
-from app.services.shop import ShopStore
+from app.services.shop import GLOBAL_BOT, ShopStore
 from app.services.supplier import MARKET_PREFIX, OWN_PREFIX, CatalogError, Fulfillment, SupplierProduct, source_ref
 
 from goku_admin import deposit_check
@@ -658,6 +658,12 @@ class ShopApiTests(ShopTestCase):
         self.assertEqual(folder_look(self.store.settings()), ({}, {}))  # f1 is gone with its icon and order
         self.post("/api/bot/folders/reset", {})
         self.assertEqual(folder_design(self.store.settings())[0], [])
+
+    def test_visitors_are_counted_for_each_bot(self):
+        self.assertEqual(self.get("/api/visitors")["counts"], {"vn": 2, "global": 0})
+        self.store.remember_customer({"id": 200, "first_name": "An"}, GLOBAL_BOT)  # uses both bots
+        self.store.remember_customer({"id": 300, "first_name": "Ann"}, GLOBAL_BOT)
+        self.assertEqual(self.get("/api/visitors")["counts"], {"vn": 2, "global": 2})
 
     def test_visitor_search_reads_orders_and_assets_and_revenue_break_down(self):
         order = self.paid_order()

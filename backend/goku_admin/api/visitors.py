@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from app.bot.navigation import search_text
 from app.services.payments.sepay_orders import VN_TIME, BankOrders
+from app.services.shop import GLOBAL_BOT, VN_BOT
 
 from .common import CUSTOMER_ID, PAGE_SIZE, REVENUE_STATES, fail
 from .context import Workspace, shop
@@ -108,7 +109,9 @@ def visitors(work: Workspace = Depends(shop), q: str = "", view: str = "", page:
         orders = BankOrders(store)
         rows = visitor_rows(store.db, q, view, size + 1, (page - 1) * size, sort, order != "asc")
         revenue = store.db.execute(f"SELECT coalesce(sum(amount), 0) FROM bank_orders WHERE state IN ({PAID})").fetchone()[0]
-        count = store.db.execute("SELECT count(*) FROM bot_customers").fetchone()[0]
+        # someone who uses both of the shop's bots counts in each
+        in_vn, in_global = store.db.execute("SELECT coalesce(sum(bots & ? > 0), 0), coalesce(sum(bots & ? > 0), 0) FROM bot_customers",
+                                            (VN_BOT, GLOBAL_BOT)).fetchone()
         balance, usdt = store.db.execute("""
             SELECT coalesce(sum(CASE WHEN currency='vnd' THEN delta END), 0), coalesce(sum(CASE WHEN currency='usdt' THEN delta END), 0)
             FROM wallet_ledger WHERE buyer IN (SELECT user_id FROM bot_customers)
@@ -121,7 +124,8 @@ def visitors(work: Workspace = Depends(shop), q: str = "", view: str = "", page:
                 selected = {"buyer": found["user_id"], "name": found["display_name"] or "",
                             "username": found["username"] or "", "balance": orders.balance(found["user_id"]),
                             "usdt": BankOrders(store, "usdt").balance(found["user_id"])}
-    return {"rows": [visitor_json(row) for row in rows[:size]], "more": len(rows) > size and view != "top", "count": count,
+    return {"rows": [visitor_json(row) for row in rows[:size]], "more": len(rows) > size and view != "top",
+            "counts": {"vn": in_vn, "global": in_global},
             "balance": balance, "usdt": usdt, "rate": work.usdt_rate(), "selected": selected, "revenue": revenue}
 
 
