@@ -325,6 +325,11 @@ td .tag { margin-top: 6px; }
 .page-actions { margin-bottom: 18px; }
 .history-heading { margin: 26px 0 14px; }
 .table-visitors code { overflow-wrap: anywhere; }
+/* Eleven columns: tighter cells, and only codes and bot names may break inside a word. */
+.table-operator-trades :is(th, td) { padding-inline: 8px; }
+.table-operator-trades th { letter-spacing: 0; white-space: normal; }
+.table-operator-trades td { overflow-wrap: break-word; }
+.table-operator-trades :is(code, small) { overflow-wrap: anywhere; }
 pre { margin: 0; padding: 14px; border: var(--border); background: #ffffe6; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Wallet adjustments */

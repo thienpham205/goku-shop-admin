@@ -271,6 +271,28 @@ def supplier_name(database, sku):
     return PROVIDERS[kind].name if kind else "Nguồn chính"
 
 
+def shop_sales(work, username, codes):
+    """{order code: what the customer paid} from one shop's own orders, read without writing."""
+    tenant = None if username == work.site.shop_owner else work.site.tenants.find(username)
+    database = work.site.database if username == work.site.shop_owner else tenant and tenant.database
+    if not database:
+        return {}
+    try:
+        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+            return dict(db.execute(f"SELECT code, amount FROM bank_orders WHERE code IN ({marks(codes)})", codes).fetchall())
+    except sqlite3.Error:
+        return {}
+
+
+def source_cost(row, products):
+    """(what the admin paid the source for a market order, whether that is only an estimate). Orders from before the
+    cost was kept are estimated at the source's price now; (None, False) for a seller's own goods or when unknown."""
+    if row["source_cost"] is not None or row["database"] != SOURCE:
+        return row["source_cost"], False
+    unit = unit_price(products[row["sku"]]) if row["sku"] in products else None
+    return (None, False) if unit is None else (unit * row["quantity"], True)
+
+
 @router.get("/wallets/trades")
 def trades(work: Workspace = Depends(operator), q: str = "", state: str = "", page: int = Query(1, ge=1, le=10_000_000)):
     """Every order one account bought from another (or from the source) through the market, newest first. The accounts
@@ -281,7 +303,7 @@ def trades(work: Workspace = Depends(operator), q: str = "", state: str = "", pa
         market.db.create_function("supplier_name", 2, supplier_name, deterministic=True)
         found = """
             SELECT t.code, t.name, t.quantity, t.cost, t.state, t.created, t.reseller, t.seller,
-                   supplier_name(t.database, t.sku) AS supplier, coalesce(r.bot, '') AS reseller_bot, coalesce(l.bot, '') AS seller_bot
+                   t.database, t.sku, t.source_cost, supplier_name(t.database, t.sku) AS supplier, coalesce(r.bot, '') AS reseller_bot, coalesce(l.bot, '') AS seller_bot
             FROM trades AS t LEFT JOIN listings AS l ON l.id = t.listing_id
             LEFT JOIN resales AS r ON r.listing_id = t.listing_id AND r.reseller = t.reseller
             WHERE (:state='' OR t.state=:state) AND (:term='' OR instr(shop_search(
@@ -294,7 +316,18 @@ def trades(work: Workspace = Depends(operator), q: str = "", state: str = "", pa
                                  params | {"size": PAGE_SIZE + 1, "skip": (page - 1) * PAGE_SIZE}).fetchall()
         totals = {row[0]: {"count": row[1], "cost": row[2]}
                   for row in market.db.execute(f"SELECT state, count(*), sum(cost) FROM ({found}) GROUP BY state", params)}
-    return {"rows": [dict(row) | {"state_label": TRADE_STATES[row["state"]]} for row in rows[:PAGE_SIZE]],
+        products = market.source_products()
+    shown, sales = rows[:PAGE_SIZE], {}
+    for username in {row["reseller"] for row in shown}:
+        codes = [row["code"] for row in shown if row["reseller"] == username]
+        sales |= {(username, code): amount for code, amount in shop_sales(work, username, codes).items()}
+    result = []
+    for row in shown:
+        paid, estimated = source_cost(row, products)
+        result.append({key: row[key] for key in row.keys() if key not in {"database", "sku"}}
+                      | {"state_label": TRADE_STATES[row["state"]], "source_cost": paid, "estimated": estimated,
+                         "sale": sales.get((row["reseller"], row["code"]))})
+    return {"rows": result,
             "more": len(rows) > PAGE_SIZE, "states": TRADE_STATES,
             "totals": {key: totals.get(key, {"count": 0, "cost": 0}) for key in TRADE_STATES}}
 

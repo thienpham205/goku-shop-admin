@@ -305,13 +305,19 @@ class ShopApiTests(ShopTestCase):
             market.db.executemany("""
                 INSERT INTO trades (reseller, code, listing_id, seller, database, sku, name, quantity, cost, state, created)
                 VALUES ('owner', ?, ?, 'fixture', 'source', ?, 'ChatGPT Plus', 1, 120000, 'done', ?)
-            """, [("TMS1", item["id"], "sson:7", 1), ("TMS2", 0, "gpt-main", 2)])
-        self.assertNotIn("sson", json.dumps(self.get("/api/market/trades")).lower())
+            """, [("TMS1", item["id"], "sson:7", 1), ("TMS2", 0, "gpt-main", 2), ("TMS3", item["id"], "sson:7", 3)])
+            market.db.execute("UPDATE trades SET source_cost=101000 WHERE code='TMS3'")
+        trades = json.dumps(self.get("/api/market/trades"))
+        self.assertNotIn("sson", trades.lower())
+        self.assertNotIn("source_cost", trades)  # nor what the admin paid for it
+        self.assertNotIn("101000", trades)
 
         self.login("fixture", "fixture-password")  # only the operator's list names the supplier, and finds orders by it
-        self.assertEqual([(row["code"], row["supplier"]) for row in self.get("/api/wallets/trades")["rows"]],
-                         [("TMS2", "Nguồn chính"), ("TMS1", "Em store (SSON)")])
-        self.assertEqual([row["code"] for row in self.get("/api/wallets/trades?q=sson")["rows"]], ["TMS1"])
+        self.assertEqual([(row["code"], row["supplier"], row["source_cost"], row["estimated"], row["sale"])
+                          for row in self.get("/api/wallets/trades")["rows"]],
+                         [("TMS3", "Em store (SSON)", 101_000, False, None), ("TMS2", "Nguồn chính", None, False, None),
+                          ("TMS1", "Em store (SSON)", 105_000, True, None)])
+        self.assertEqual([row["code"] for row in self.get("/api/wallets/trades?q=sson")["rows"]], ["TMS3", "TMS1"])
         self.call("PUT", "/api/sources/sson", {"key": "", "forget": True})
         self.assertEqual(self.get("/api/sources/sson")["items"][0]["stock"], 0)
 
@@ -886,6 +892,7 @@ class ShopApiTests(ShopTestCase):
         self.assertEqual([(row["code"], row["reseller"], row["reseller_bot"], row["seller"], row["seller_bot"], row["cost"], row["supplier"])
                           for row in orders["rows"]],
                          [(code, "owner", "ExampleShopBot", "ctv1", "SellerBot", 31_000, "Kho người bán") for code in (second["code"], order["code"])])
+        self.assertEqual([(row["source_cost"], row["sale"]) for row in orders["rows"]], [(None, 45_000)] * 2)
         self.assertEqual((orders["totals"]["done"], orders["totals"]["taking"], orders["more"]),
                          ({"count": 2, "cost": 62_000}, {"count": 0, "cost": 0}, False))
         self.assertNotIn("a1|p", str(orders))  # the accounts handed over stay with the shops

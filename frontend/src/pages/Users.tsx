@@ -382,6 +382,9 @@ type Trade = {
   seller: string;
   seller_bot: string;
   supplier: string;
+  source_cost: number | null;
+  estimated: boolean;
+  sale: number | null;
 };
 
 const TradeAccount = ({ username, bot }: { username: string; bot: string }) => (
@@ -413,7 +416,7 @@ export function Trades() {
   const total = ({ count, cost }: { count: number; cost: number }) => `${count} · ${vnd(cost)}`;
   return (
     <>
-      <PageHeading title="Đơn hàng">Đơn các seller mua qua chợ để giao cho khách trong bot của họ. Số tiền là tiền trừ từ ví chợ của người mua.</PageHeading>
+      <PageHeading title="Đơn hàng">Đơn các seller mua qua chợ để giao cho khách trong bot của họ. Số tiền tính cho cả đơn.</PageHeading>
       <Panel
         title="Đơn hàng chợ"
         controls={
@@ -460,9 +463,9 @@ export function Trades() {
         }
       >
         <Table
-          columns={["Thời gian", "Mã đơn", "Người mua", "Người bán", "Nguồn hàng", "Sản phẩm", "SL", "Số tiền", "Trạng thái"]}
+          columns={["Thời gian", "Mã đơn", "Người mua", "Người bán", "Nguồn hàng", "Sản phẩm", "SL", "Mua từ nguồn", "Bán cho seller", "Seller đã bán", "Trạng thái"]}
           empty={filtered ? "Không có đơn hàng phù hợp." : "Chưa có đơn hàng chợ nào."}
-          kind="market-trades"
+          kind="operator-trades"
           rows={data.rows.map((row) => [
             dateLabel(row.created),
             <code>{row.code}</code>,
@@ -471,7 +474,12 @@ export function Trades() {
             <span className="tag">{row.supplier}</span>,
             row.name,
             row.quantity,
+            <>
+              <span className="number">{optionalVnd(row.source_cost)}</span>
+              {row.estimated && <small title="Đơn cũ chưa lưu giá mua: tính theo giá nguồn hiện tại">Ước tính</small>}
+            </>,
             <span className="number">{vnd(row.cost)}</span>,
+            <span className="number">{optionalVnd(row.sale)}</span>,
             <Status text={row.state_label} tone={row.state === "done" ? "success" : row.state === "failed" ? "" : "attention"} />,
           ])}
         />

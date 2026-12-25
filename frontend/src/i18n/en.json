@@ -1603,5 +1603,10 @@
   "Folder chưa có sản phẩm. Bấm Thêm sản phẩm để chọn.": "The folder has no products yet. Click Add products to choose some.",
   "Mã đơn, sản phẩm, người mua, nguồn hàng...": "Order code, product, buyer, source...",
   "Kho người bán": "Seller's own stock",
-  "Đơn các seller mua qua chợ để giao cho khách trong bot của họ. Số tiền là tiền trừ từ ví chợ của người mua.": "Orders sellers bought through the market to deliver to customers in their bots. The amount is what was taken from the buyer's market wallet."
+  "Đơn các seller mua qua chợ để giao cho khách trong bot của họ. Số tiền tính cho cả đơn.": "Orders sellers bought through the market to deliver to customers in their bots. Amounts are for the whole order.",
+  "Mua từ nguồn": "Paid to source",
+  "Bán cho seller": "Sold to seller",
+  "Seller đã bán": "Seller's sale",
+  "Ước tính": "Estimate",
+  "Đơn cũ chưa lưu giá mua: tính theo giá nguồn hiện tại": "Old order without a saved cost: worked out from the source's price now"
 }
