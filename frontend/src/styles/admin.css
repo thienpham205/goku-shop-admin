@@ -568,6 +568,7 @@ button.tag { min-height: 0; padding: 2px 9px; box-shadow: none; font-size: .72re
 button.tag:hover { transform: none; box-shadow: none; text-decoration: underline; }
 
 /* Market: seller ranks, help buttons, reseller pills and the pie chart */
+.market-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 22px; margin: 14px 0 20px; }
 .market-help { display: flex; justify-content: flex-end; gap: 8px; margin: -8px 0 12px; }
 .seller-contact, .table-market button { white-space: nowrap; }
 .seller-rank { display: grid; gap: 4px; justify-items: start; }

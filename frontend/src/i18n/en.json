@@ -262,6 +262,8 @@
   "Chưa bán": "Unsold",
   "Hành động": "Action",
   "Chợ chưa có gói nào.": "The market has no products yet.",
+  "Hiện hàng đã hết": "Show sold-out products",
+  "Không có gói nào còn hàng. Bật Hiện hàng đã hết để xem thêm.": "Nothing here is in stock. Turn on Show sold-out products to see more.",
   "Gỡ khỏi chợ": "Take off market",
   "Lấy xuống treo": "Resell",
   "Đã lấy gói về treo trong bot.": "Product added to your bot.",

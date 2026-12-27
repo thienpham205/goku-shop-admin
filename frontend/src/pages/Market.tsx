@@ -224,16 +224,21 @@ function Switch({ name, label, help, checked, onChange }: { name: string; label:
   );
 }
 
+/** Whether this browser lists what is sold out on the market. */
+const SOLD_OUT_KEY = "goku-market-sold-out";
+
 function Browse({ run }: { run: Run }) {
   const { data, error, status, reload } = useApi<(Listing & { resold: boolean; mine: boolean; seller_sold: number; source: boolean })[]>("/market/listings");
   const [picked, setPicked] = useState<Listing | null>(null);
   const [ascending, setAscending] = useState(true);
+  const [soldOut, setSoldOut] = useState(localStorage.getItem(SOLD_OUT_KEY) !== "off");
   const [params, setParams] = useSearchParams();
   const q = params.get("q") ?? "";
   const brand = params.get("brand") ?? "";
   if (!data) return <Pending error={error} status={status} />;
   const term = searchText(q);
-  const rows = data
+  const shown = soldOut ? data : data.filter((listing) => listing.stock !== 0);
+  const rows = shown
     .filter((listing) => (!brand || listing.brand === brand) && (!term || searchText(`${listing.name} ${listing.brand}`).includes(term)))
     .sort((a, b) => (ascending ? a.price - b.price : b.price - a.price));
   const search = (
@@ -255,19 +260,28 @@ function Browse({ run }: { run: Run }) {
   );
   return (
     <Panel title="Chợ" controls={search}>
-      <BrandChips brands={data.map((listing) => listing.brand)} current={brand} to={(value) => "/market" + query({ q, brand: value })} />
+      <BrandChips brands={shown.map((listing) => listing.brand)} current={brand} to={(value) => "/market" + query({ q, brand: value })} />
       <p className="context">
         Lấy xuống treo và đặt giá để bán gói trong bot của bạn, giá bot từ giá tối thiểu treo trở lên. Khi khách mua, ví chợ của bạn bị trừ giá chợ;
         gói của seller khác giao từ kho người bán, gói Nguồn hàng được mua tự động ở nguồn.
       </p>
-      <p className="context">
+      <div className="market-tools">
         <button type="button" className="outline-button" onClick={() => setAscending(!ascending)}>
           Giá bán {ascending ? "▲ thấp → cao" : "▼ cao → thấp"}
         </button>
-      </p>
+        <Switch
+          name="sold_out"
+          label="Hiện hàng đã hết"
+          checked={soldOut}
+          onChange={(on) => {
+            localStorage.setItem(SOLD_OUT_KEY, on ? "on" : "off");
+            setSoldOut(on);
+          }}
+        />
+      </div>
       <Table
         columns={["#", "Người bán", "Tên sản phẩm", "Giá bán", "Giá tối thiểu treo", "Chưa bán", "Hành động"]}
-        empty="Chợ chưa có gói nào."
+        empty={soldOut ? "Chợ chưa có gói nào." : "Không có gói nào còn hàng. Bật Hiện hàng đã hết để xem thêm."}
         kind="market"
         rows={rows.map((listing, index) => [
           index + 1,
