@@ -146,15 +146,17 @@ def check_quantity(product, quantity):
 
 
 def supplier_balance(work, product):
-    """The VND that can pay for a market product now, as the bot checks it before it takes a customer's money: the shop's
-    market wallet, and for the admin's source goods the balance at the source too. None for the shop's own stock."""
+    """What must cover a market product now, for BankOrders.require_supplier_funds, as the bot checks it before it takes a
+    customer's money: the shop's market wallet, and for the admin's source goods the balance at the source too. None for
+    the shop's own stock."""
     if not product.product_id.startswith(MARKET_PREFIX):
         return None
     with work.market() as market:
-        balance = market.balance(work.account.username)
+        balance = [(market.balance(work.account.username), None)]
         if listing := market.source_listing(product.product_id):
             kind = provider_kind(listing["sku"])
-            balance = min(balance, market.provider_balance(kind) if kind else fetch_balance(market.source_settings()["key"]))
+            balance.append((market.provider_balance(kind) if kind else fetch_balance(market.source_settings()["key"]),
+                            market.bought_at(kind)))
     return balance
 
 
