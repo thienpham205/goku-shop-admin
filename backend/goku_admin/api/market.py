@@ -8,12 +8,13 @@ from pydantic import BaseModel, Field
 from app.bot.navigation import BRAND_KEYS, BRANDS, product_brand
 from app.services.market import DEPOSIT_METHODS, DEPOSIT_STATES, FEE, FEE_DAYS, LEDGER_KINDS, SOURCE, WITHDRAWAL_STATES
 from app.services.payments.binance import ADDRESS, PAY_ID, usdt_label, usdt_units
-from app.services.payments.sepay_orders import BankOrders
+from app.services.payments.sepay_orders import BankOrders, margin_price
 from app.services.shop import HANDMADE
 from app.services.supplier import MARKET_PREFIX, source_ref
 
 from .common import (
-    REVENUE_STATES, check_usdt_floor, fail, marks, own_products, parse_details, parse_name, parse_price, parse_usdt, stock_json,
+    REVENUE_STATES, check_usdt_floor, fail, marks, own_products, parse_details, parse_margin, parse_name, parse_price, parse_usdt,
+    stock_json,
 )
 from .context import Workspace, shop, workspace
 
@@ -85,6 +86,9 @@ class Resale(BaseModel):
     name: str = Field("", max_length=1000)
     description: str = ""
     trust: bool = False
+    # the bot price follows the market price instead of price: "percent" or "amount" (VND) over it, see parse_margin
+    margin_kind: str = Field("", max_length=10)
+    margin: str = Field("", max_length=20)
 
 
 class Listing(BaseModel):
@@ -109,9 +113,11 @@ class ResaleChange(BaseModel):
     category: str = Field("", max_length=200)
     description: str = ""
     guide: str = ""
-    price: str = Field(max_length=40)
+    price: str = Field("", max_length=40)
     usdt_price: str = Field("", max_length=20)
     trust: bool = False
+    margin_kind: str = Field("", max_length=10)
+    margin: str = Field("", max_length=20)
 
 
 def listing_json(market, listing):
@@ -175,6 +181,7 @@ def mine(work: Workspace = Depends(shop)):
 def reselling(work: Workspace = Depends(shop)):
     with work.market() as market, work.store() as store:
         orders = BankOrders(store)
+        orders.follow_market(market.products(work.account.username))
         rows = []
         for listing in market.resold(work.account.username):
             product_id = MARKET_PREFIX + str(listing["id"])
@@ -184,7 +191,8 @@ def reselling(work: Workspace = Depends(shop)):
             """, (product_id, *REVENUE_STATES)).fetchone()
             rows.append(listing_json(market, listing) | {
                 "ref": source_ref(product_id), "sale_price": offer["sale_price"] if offer else None,
-                "usdt_price": offer["usdt_price"] if offer else None, "orders": count, "revenue": revenue,
+                "usdt_price": offer["usdt_price"] if offer else None, "margin": offer["margin"] if offer else None,
+                "orders": count, "revenue": revenue,
                 "display_name": listing["own_name"] or listing["name"],
                 "trust": bool(listing["trust"]),
                 "own": {"name": listing["own_name"] or "", "category": listing["own_category"] or "",
@@ -464,8 +472,9 @@ def resell(identifier: int, body: Resale | None = None, work: Workspace = Depend
             fail(400, "Không lấy được gói của chính bạn.")
         body = body or Resale()
         try:
-            price = parse_price(body.price, optional=True)
-            usdt_price = parse_usdt(body.usdt_price)
+            margin = parse_margin(body.margin_kind, body.margin)
+            price = margin_price(margin, listing["price"], listing["min_price"]) if margin else parse_price(body.price, optional=True)
+            usdt_price = None if margin else parse_usdt(body.usdt_price)
             check_usdt_floor(usdt_price, work.usdt_rate(), listing["min_price"])
             own = None if body.auto_update else (parse_name(body.name), parse_details("", body.description, "")[1])
         except ValueError as error:
@@ -481,7 +490,7 @@ def resell(identifier: int, body: Resale | None = None, work: Workspace = Depend
         if not offer or price is not None:
             orders.save_offer(product_id, listing["price"], offer["stock_limit"] if offer else None, True if body.featured else None,
                               price or (offer["sale_price"] if offer else listing["min_price"]),
-                              usdt_price=usdt_price if usdt_price is not None else "keep")
+                              usdt_price=usdt_price if usdt_price is not None or margin else "keep", margin=margin)
     return {"ref": source_ref(MARKET_PREFIX + str(identifier))}
 
 
@@ -492,7 +501,9 @@ def change_resale(identifier: int, body: ResaleChange, work: Workspace = Depends
         try:
             name = parse_name(body.name) if body.name.strip() else ""
             category, description, guide = parse_details(body.category, body.description, body.guide)
-            price, usdt_price = parse_price(body.price), parse_usdt(body.usdt_price)
+            margin = parse_margin(body.margin_kind, body.margin)
+            price = margin_price(margin, listing["price"], listing["min_price"]) if margin else parse_price(body.price)
+            usdt_price = None if margin else parse_usdt(body.usdt_price)  # a fixed USDT price would not follow
             check_usdt_floor(usdt_price, work.usdt_rate(), listing["min_price"])
         except ValueError as error:
             fail(400, str(error))
@@ -503,7 +514,7 @@ def change_resale(identifier: int, body: ResaleChange, work: Workspace = Depends
         market.set_trust(identifier, work.account.username, body.trust)
         orders, product_id = BankOrders(store), MARKET_PREFIX + str(identifier)
         offer = orders.offer(product_id)
-        orders.save_offer(product_id, listing["price"], offer["stock_limit"] if offer else None, None, price, "keep", usdt_price)
+        orders.save_offer(product_id, listing["price"], offer["stock_limit"] if offer else None, None, price, "keep", usdt_price, margin)
     return {}
 
 

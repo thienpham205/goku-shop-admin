@@ -739,6 +739,30 @@ class ShopApiTests(ShopTestCase):
         self.call("PUT", f"/api/market/listings/{listing}/resell", {"price": "48.000"})  # empty fields: the seller's again
         self.assertEqual(self.get("/api/market/reselling")[0]["display_name"], "Netflix chợ")
 
+        # A price at a margin follows the seller's, on the web as in the bot, until a fixed one is set again.
+        change = lambda expected=200, **body: self.call("PUT", f"/api/market/listings/{listing}/resell", body, expected=expected)
+        prices = lambda: [(row["sale_price"], row["margin"]) for row in self.get("/api/market/reselling")]
+        change(400, margin_kind="percent", margin="abc")
+        change(400, margin_kind="amount", margin="-5")
+        change(400, margin_kind="other", margin="5")
+        change(margin_kind="percent", margin="50", usdt_price="9")
+        self.assertEqual((prices(), self.orders.offer(product_id)["usdt_price"]), ([(45_000, "percent:5000")], None))
+        with closing(Market(self.registry.root / "market.sqlite3")) as market:
+            market.put("other", "OtherBot", database, seller.product("nf"), 40_000, 45_000)
+        self.assertEqual(self.get(f"/api/products/{reference}")["sale_price"], 60_000)
+        self.call("PUT", f"/api/products/{reference}", {"sale_price": "50.000", "limit": "5"})  # the page's price is not taken
+        self.assertEqual(prices(), [(60_000, "percent:5000")])
+        change(margin_kind="amount", margin="30.000")
+        self.assertEqual(prices(), [(70_000, "amount:30000")])
+        change(price="48.000")
+        self.assertEqual(prices(), [(48_000, None)])
+        with closing(Market(self.registry.root / "market.sqlite3")) as market:
+            market.put("other", "OtherBot", database, seller.product("nf"), 30_000, 35_000)
+        self.call("DELETE", f"/api/market/listings/{listing}/resell")
+        self.post(f"/api/market/listings/{listing}/resell", {"margin_kind": "percent", "margin": "12,5", "price": "1"})
+        self.assertEqual(prices(), [(35_000, "percent:1250")])  # not under the seller's minimum
+        change(price="48.000")
+
         self.store.upsert_product("own", "Canva năm", 20_000)
         self.assertEqual([choice["sku"] for choice in self.get("/api/market/mine")["choices"]], ["own"])
         self.post("/api/market/listings", {"sku": "own", "price": "20000", "min_price": "10000"}, expected=400)

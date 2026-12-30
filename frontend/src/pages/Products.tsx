@@ -20,6 +20,7 @@ export type Product = {
   sale_price: number | null;
   ctv_price: number | null;
   usdt_price: number | null;
+  margin: string | null;
   promotions: Tier[];
   kind: string;
   remaining: number | null;
@@ -349,11 +350,12 @@ const KindInput = ({ value = "account", onChange }: { value?: string; onChange?:
 );
 
 /** The Global bot's own USDT price; empty converts the VND price at the shop's rate. */
-export function UsdtInput({ value, price, rate }: { value: number | null; price: number | null; rate: number | null }) {
+/** locked: the VND price follows the market, so the USDT price is always converted from it. */
+export function UsdtInput({ value, price, rate, locked = false }: { value: number | null; price: number | null; rate: number | null; locked?: boolean }) {
   return (
     <label>
       Giá bot Global (USDT){" "}
-      <input name="usdt_price" inputMode="decimal" maxLength={12} defaultValue={value ? (value / 100).toFixed(2) : ""} placeholder={botUsdt(price, rate)} />
+      <input name="usdt_price" inputMode="decimal" maxLength={12} disabled={locked} defaultValue={value && !locked ? (value / 100).toFixed(2) : ""} placeholder={botUsdt(price, rate)} />
       <small>Để trống để tự quy đổi từ giá VND theo tỷ giá trong Cấu hình bot › Binance (làm tròn lên).</small>
     </label>
   );
@@ -925,11 +927,14 @@ export function ProductDetail() {
                   inputMode="numeric"
                   maxLength={13}
                   required={!!market}
+                  readOnly={!!data.margin}
                   defaultValue={data.sale_price ?? ""}
                   placeholder={market ? `Từ ${vnd(market.min_price)}` : `Theo giá nguồn${data.source_price ? ` · ${vnd(data.source_price)}` : ""}`}
                 />
                 <small>
-                  {market
+                  {data.margin
+                    ? "Giá này đang tự theo giá chợ. Đổi mức lãi ở Chợ › Sản phẩm đang treo › Sửa."
+                    : market
                     ? "Khách trả giá này; ví chợ của bạn trả giá chợ cho người bán. Không thấp hơn giá tối thiểu treo."
                     : "Khách trả giá này; cửa hàng vẫn mua ở nguồn theo giá nguồn. Để trống để bán theo giá nguồn."}
                 </small>
@@ -939,7 +944,7 @@ export function ProductDetail() {
                 <small>Để trống để bán theo tồn kho, nhập 0 để ẩn gói.</small>
               </label>
               <CtvInput value={data.ctv_price} />
-              <UsdtInput value={data.usdt_price} price={data.price} rate={data.rate} />
+              <UsdtInput value={data.usdt_price} price={data.price} rate={data.rate} locked={!!data.margin} />
             </>
           )}
           <div className="adjustment-buttons">

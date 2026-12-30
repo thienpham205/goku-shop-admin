@@ -194,6 +194,8 @@ def update(reference: str, body: ProductChange, work: Workspace = Depends(shop))
                 if cap and (not cap.isdigit() or int(cap) > 100_000):
                     raise ValueError("Giới hạn bán cần là số từ 0 đến 100.000.")
                 sale_price = parse_price(body.sale_price, optional=listing is None)
+                if offer and offer["margin"]:  # follows the market price; changed or stopped where it was turned on
+                    sale_price, usdt_price = offer["sale_price"], None
                 if listing and min(sale_price, ctv_price or sale_price) < listing["min_price"]:
                     raise ValueError(f"Giá bot và giá CTV cần từ {vnd(listing['min_price'])} trở lên: đó là giá tối thiểu "
                                      "người bán cho phép treo.")

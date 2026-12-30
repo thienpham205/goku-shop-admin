@@ -9,6 +9,7 @@ from time import time
 from fastapi import Depends, Request
 
 from app.services.market import SOURCE, Market
+from app.services.payments.sepay_orders import BankOrders
 from app.services.shop import ShopStore
 
 from ..auth import AdminAuth, session_from_cookie
@@ -110,6 +111,7 @@ class Workspace:
         with self.market() as market:
             resold = market.products(self.account.username)
             updated = market.source.load()[0]
+        BankOrders(store).follow_market(resold)
         return mine + [product for product, _ in resold], own, {p.product_id: l for p, l in resold}, updated
 
     def attention(self):

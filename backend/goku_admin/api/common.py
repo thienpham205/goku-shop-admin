@@ -77,7 +77,8 @@ def product_json(product, offer, own, orders, listing=None):
             "listing": listing["id"] if listing else None,
             "price": shop_price(product, offer), "price_label": product.price_label(), "source_price": sale_cost(product),
             "sale_price": offer["sale_price"] if offer else None, "ctv_price": offer["ctv_price"] if offer else None,
-            "usdt_price": offer["usdt_price"] if offer else None, "promotions": promotions(offer),
+            "usdt_price": offer["usdt_price"] if offer else None, "margin": offer["margin"] if offer else None,
+            "promotions": promotions(offer),
             "kind": row["kind"] if row else "manual" if product.not_ready else product.group, "remaining": stock_json(orders.remaining(product, offer)),
             "stock": stock_json(product.stock), "hidden": is_hidden(product, offer, own),
             "featured": bool(offer and offer["featured"])}
@@ -107,6 +108,18 @@ def parse_markup(value, *, optional=False):
         raise ValueError("Phần trăm lợi nhuận cần từ 0 đến 1000, tối đa 2 chữ số thập phân.")
     whole, _, rest = value.partition(".")
     return int(whole) * 100 + int(rest.ljust(2, "0"))
+
+
+def parse_margin(kind, value):
+    """The margin a market product is sold at in the bot, as BankOrders stores it (margin_price), or None for a fixed price."""
+    if not kind:
+        return None
+    if kind == "percent":
+        return f"percent:{parse_markup(value)}"
+    value = value.strip().replace(".", "")
+    if kind != "amount" or not re.fullmatch(r"[0-9]{1,9}", value):
+        raise ValueError("Tiền lãi cộng thêm cần là số nguyên VND, ví dụ 30.000.")
+    return f"amount:{int(value)}"
 
 
 def money_label(amount, currency="vnd"):

@@ -1,4 +1,5 @@
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import qrcode from "qrcode-generator";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
@@ -319,18 +320,166 @@ function Browse({ run }: { run: Run }) {
   );
 }
 
+/** The margin a bot price follows the market price at, as the API stores it: "percent:1000" is 10% over it, "amount:30000" 30.000 đ. */
+function marginParts(margin: string) {
+  const [kind, value] = margin.split(":");
+  return { percent: kind === "percent", value: Number(value) };
+}
+
+/** The bot price a margin gives now, as margin_price() in the bot computes it. */
+function marginPrice(margin: string, listing: Listing) {
+  const { percent, value } = marginParts(margin);
+  return Math.max(listing.min_price, listing.price + (percent ? Math.ceil((listing.price * value) / 10_000) : value));
+}
+
+export function marginLabel(margin: string) {
+  const { percent, value } = marginParts(margin);
+  return percent ? `+${value / 100}%` : `+${vnd(value)}`;
+}
+
+/** The margin fields a resale form sends. */
+function marginValues(margin: string | null) {
+  if (!margin) return {};
+  const { percent, value } = marginParts(margin);
+  return percent ? { margin_kind: "percent", margin: String(value / 100) } : { margin_kind: "amount", margin: String(value) };
+}
+
+/** A typed margin ("10", "12,5" or "30.000", "30k") as the API stores it, null when it is not one. */
+function readMargin(kind: "percent" | "amount", typed: string) {
+  const text = typed.trim();
+  if (kind === "percent") {
+    const value = Number(text.replace(/\s*%$/, "").replace(",", "."));
+    return /^\d{1,4}([.,]\d{1,2})?\s*%?$/.test(text) && value <= 1000 ? `percent:${Math.round(value * 100)}` : null;
+  }
+  const digits = text.replace(/\./g, "").replace(/k$/i, "000");
+  return /^\d{1,9}$/.test(digits) ? `amount:${Number(digits)}` : null;
+}
+
+/** Choose how a followed product's bot price is made: a percentage or an amount over the market price, or the shop's own fixed price. */
+function MarginDialog({ listing, value, close }: { listing: Listing; value: string | null; close: (margin?: string | null) => void }) {
+  const dialog = useModal();
+  const now = value ? marginParts(value) : null;
+  const [kind, setKind] = useState<"percent" | "amount" | "fixed">(now && !now.percent ? "amount" : "percent");
+  const [percent, setPercent] = useState(now?.percent ? String(now.value / 100) : "10");
+  const [amount, setAmount] = useState(now && !now.percent ? String(now.value) : "30000");
+  const margin = kind === "fixed" ? null : readMargin(kind, kind === "percent" ? percent : amount);
+  const price = margin && marginPrice(margin, listing);
+  // a portal, as a form cannot hold another; React still passes submit and close on to the dialog behind, so both stop here
+  return createPortal(
+    <dialog ref={dialog} className="dialog" aria-labelledby="margin-title" onClose={(event) => (event.stopPropagation(), close())}>
+      <form
+        className="config-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (kind === "fixed" || margin) close(margin);
+        }}
+      >
+        <div className="dialog-head">
+          <h2 id="margin-title">Lãi tự động theo giá chợ</h2>
+          <button type="button" className="secondary" aria-label="Đóng" onClick={() => dialog.current?.close()}>
+            ×
+          </button>
+        </div>
+        <p className="context">Khi người bán đổi giá chợ, giá bot của bạn tự đổi theo. Tên và mô tả vẫn tự cập nhật.</p>
+        <label className="config-checkbox">
+          <input type="radio" name="margin-kind" checked={kind === "percent"} onChange={() => setKind("percent")} /> Lãi theo phần trăm (%)
+        </label>
+        {kind === "percent" && (
+          <input aria-label="Phần trăm lãi" inputMode="decimal" maxLength={8} required autoFocus value={percent} onChange={(event) => setPercent(event.target.value)} />
+        )}
+        <label className="config-checkbox">
+          <input type="radio" name="margin-kind" checked={kind === "amount"} onChange={() => setKind("amount")} /> Cộng thêm số tiền (VND)
+        </label>
+        {kind === "amount" && (
+          <input aria-label="Số tiền cộng thêm" maxLength={13} required autoFocus value={amount} placeholder="Ví dụ: 30.000 hoặc 30k" onChange={(event) => setAmount(event.target.value)} />
+        )}
+        <label className="config-checkbox">
+          <input type="radio" name="margin-kind" checked={kind === "fixed"} onChange={() => setKind("fixed")} /> Giữ giá cố định tôi tự đặt
+        </label>
+        <div className="dialog-box" aria-live="polite">
+          {price ? (
+            <>
+              <span>
+                Giá chợ: <strong>{vnd(listing.price)}</strong> → Giá bot: <strong>{vnd(price)}</strong>
+              </span>
+              <span>
+                Lãi mỗi đơn: <Profit amount={price - listing.price} />
+              </span>
+              <small>Giá bot không bao giờ thấp hơn giá tối thiểu treo của người bán. Giá USDT tự quy đổi theo tỷ giá.</small>
+            </>
+          ) : kind === "fixed" ? (
+            <span>Giá bot không đổi khi người bán đổi giá chợ. Nếu giá tối thiểu treo cao hơn giá bot, gói sẽ ẩn khỏi bot.</span>
+          ) : (
+            <span className="loss">{kind === "percent" ? "Nhập phần trăm từ 0 đến 1000, ví dụ 10 hoặc 12,5." : "Nhập số tiền VND, ví dụ 30.000 hoặc 30k."}</span>
+          )}
+        </div>
+        <div className="dialog-actions">
+          <button type="button" className="secondary" onClick={() => dialog.current?.close()}>
+            Hủy
+          </button>
+          <button disabled={kind !== "fixed" && !margin}>Áp dụng</button>
+        </div>
+      </form>
+    </dialog>,
+    document.body,
+  );
+}
+
+/** The switch that lets a taken product follow the market; turning it on asks how the bot price follows. */
+function FollowSwitch({ listing, off, auto, margin, change }: {
+  listing: Listing;
+  off: string;
+  auto: boolean;
+  margin: string | null;
+  change: (auto: boolean, margin: string | null) => void;
+}) {
+  const [choosing, setChoosing] = useState(false);
+  return (
+    <div className="dialog-box">
+      <Switch
+        name="auto"
+        label="Tự động cập nhật sản phẩm chợ"
+        help={auto ? "Bot dùng tên và mô tả người bán đang đặt, kể cả khi họ sửa sau này." : off}
+        checked={auto}
+        onChange={(on) => (on ? setChoosing(true) : change(false, null))}
+      />
+      {auto && (
+        <div className="switch-row">
+          <span>{margin ? `Giá bot = giá chợ ${marginLabel(margin)}, tự đổi theo người bán` : "Giá bot đang cố định, không theo giá chợ"}</span>
+          <button type="button" className="outline-button" onClick={() => setChoosing(true)}>
+            {margin ? "Đổi mức lãi" : "Đặt lãi tự động"}
+          </button>
+        </div>
+      )}
+      {choosing && (
+        <MarginDialog
+          listing={listing}
+          value={margin}
+          close={(chosen) => {
+            setChoosing(false);
+            if (chosen !== undefined) change(true, chosen);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
 /** Take a market listing into this shop's bot at a price from the listing's minimum up. */
 function ResellDialog({ listing, close }: { listing: Listing; close: (saved: boolean) => void }) {
   const dialog = useModal();
   const { notice, run } = useNotice();
   const bot = useApi<{ usdt_rate: number | null }>("/bot");
-  const [price, setPrice] = useState(String(listing.min_price));
+  const [fixed, setPrice] = useState(String(listing.min_price));
   const [auto, setAuto] = useState(false);
+  const [margin, setMargin] = useState<string | null>(null);
+  const price = margin ? String(marginPrice(margin, listing)) : fixed;
   const amount = Number(price.replace(/\D/g, ""));
   const rate = bot.data?.usdt_rate;
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const values = { ...formValues(event.currentTarget), auto_update: String(auto) };
+    const values = { ...formValues(event.currentTarget), auto_update: String(auto), ...marginValues(margin) };
     if (await run(() => post(`/market/listings/${listing.id}/resell`, values))) close(true);
   };
   return (
@@ -367,14 +516,14 @@ function ResellDialog({ listing, close }: { listing: Listing; close: (saved: boo
         <div className="dialog-grid">
           <label>
             Giá bot (VND)
-            <input name="price" inputMode="numeric" maxLength={13} required autoFocus value={price} onChange={(event) => setPrice(event.target.value)} />
+            <input name="price" inputMode="numeric" maxLength={13} required autoFocus readOnly={!!margin} value={price} onChange={(event) => setPrice(event.target.value)} />
             <small>
               Không thấp hơn giá tối thiểu · Lãi mỗi đơn: {amount ? <Profit amount={amount - listing.price} /> : "—"}
             </small>
           </label>
           <label>
             Giá bot (USDT) · tùy chọn
-            <input name="usdt_price" inputMode="decimal" maxLength={12} placeholder={botUsdt(amount || null, rate)} />
+            <input key={String(!!margin)} name="usdt_price" inputMode="decimal" maxLength={12} disabled={!!margin} placeholder={botUsdt(amount || null, rate)} />
             <small>{rate ? `Để trống: tự quy đổi (${vnd(rate)}/USDT)` : "Đặt tỷ giá trong Cấu hình bot › Binance"}</small>
           </label>
         </div>
@@ -385,15 +534,17 @@ function ResellDialog({ listing, close }: { listing: Listing; close: (saved: boo
             help="Bật nếu bạn tin seller gốc. Các đơn phát sinh từ sản phẩm này sẽ trả 100% tiền cho seller gốc ngay, không giữ tiền bảo hành."
           />
         </div>
-        <div className="dialog-box">
-          <Switch
-            name="auto"
-            label="Tự động cập nhật sản phẩm chợ"
-            help={auto ? "Bot dùng tên và mô tả người bán đang đặt, kể cả khi họ sửa sau này." : "Bot giữ phần bạn sửa ở trên; phần để nguyên vẫn theo người bán."}
-            checked={auto}
-            onChange={setAuto}
-          />
-        </div>
+        <FollowSwitch
+          listing={listing}
+          off="Bot giữ phần bạn sửa ở trên; phần để nguyên vẫn theo người bán."
+          auto={auto}
+          margin={margin}
+          change={(on, chosen) => {
+            setPrice(price); // a price that stops following stays as it is now
+            setAuto(on);
+            setMargin(chosen);
+          }}
+        />
         <div className="dialog-actions">
           <button type="button" className="secondary" onClick={() => dialog.current?.close()}>
             Hủy
@@ -613,6 +764,8 @@ type Resale = Listing & {
   ref: string;
   sale_price: number | null;
   usdt_price: number | null;
+  /** The bot price follows the market price at this margin, see marginParts; null: a fixed price. */
+  margin: string | null;
   orders: number;
   revenue: number;
   kind: string;
@@ -626,13 +779,15 @@ function ResaleDialog({ listing, close }: { listing: Resale; close: (saved: bool
   const dialog = useModal();
   const { notice, run } = useNotice();
   const bot = useApi<{ usdt_rate: number | null }>("/bot");
-  const [price, setPrice] = useState(String(listing.sale_price || listing.min_price));
+  const [fixed, setPrice] = useState(String(listing.sale_price || listing.min_price));
+  const [margin, setMargin] = useState(listing.margin);
+  const price = margin ? String(marginPrice(margin, listing)) : fixed;
   const [auto, setAuto] = useState(!listing.own.name && !listing.own.description);
   const [trust, setTrust] = useState(listing.trust);
   const amount = Number(price.replace(/\D/g, ""));
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const values = formValues(event.currentTarget);
+    const values = { ...formValues(event.currentTarget), ...marginValues(margin) };
     // following the seller stores nothing of this shop's, so the seller's later edits still show
     if (auto) Object.assign(values, { name: "", description: "" });
     if (await run(() => put(`/market/listings/${listing.id}/resell`, values))) close(true);
@@ -653,27 +808,29 @@ function ResaleDialog({ listing, close }: { listing: Resale; close: (saved: bool
         </div>
         <Notice notice={notice} />
         <CategoryInput value={listing.own.category} />
-        <div className="dialog-box">
-          <Switch
-            name="auto"
-            label="Tự động cập nhật sản phẩm chợ"
-            help={auto ? "Bot dùng tên và mô tả người bán đang đặt, kể cả khi họ sửa sau này." : "Bot giữ phần bạn sửa ở dưới; phần để nguyên vẫn theo người bán."}
-            checked={auto}
-            onChange={setAuto}
-          />
-        </div>
+        <FollowSwitch
+          listing={listing}
+          off="Bot giữ phần bạn sửa ở dưới; phần để nguyên vẫn theo người bán."
+          auto={auto}
+          margin={margin}
+          change={(on, chosen) => {
+            setPrice(price);
+            setAuto(on);
+            setMargin(chosen);
+          }}
+        />
         <label>
           Tên hiển thị
           <input name="name" maxLength={200} required={!auto} disabled={auto} defaultValue={auto ? listing.name : listing.display_name} key={`name-${auto}`} />
         </label>
         <label>
           Giá bán (VND)
-          <input name="price" inputMode="numeric" maxLength={13} required value={price} onChange={(event) => setPrice(event.target.value)} />
+          <input name="price" inputMode="numeric" maxLength={13} required readOnly={!!margin} value={price} onChange={(event) => setPrice(event.target.value)} />
           <small>
             Giá nhập: {vnd(listing.price)} · Tối thiểu: {vnd(listing.min_price)} · Lợi nhuận ≈ {amount ? <Profit amount={amount - listing.price} /> : "—"}
           </small>
         </label>
-        <UsdtInput value={listing.usdt_price} price={amount || null} rate={bot.data?.usdt_rate ?? null} />
+        <UsdtInput value={listing.usdt_price} price={amount || null} rate={bot.data?.usdt_rate ?? null} locked={!!margin} key={`usdt-${!!margin}`} />
         <TextInputs description={listing.own.description || listing.description} guide={listing.own.guide} lockDescription={auto} key={`text-${auto}`} />
         <div className="dialog-box dialog-trust">
           <Switch
@@ -757,6 +914,7 @@ function Reselling({ run }: { run: Run }) {
               <>
                 <span className="number">{vnd(listing.price)}</span>
                 <small>↓ {vnd(sale)}</small>
+                {listing.margin && <small className="gain">Theo giá chợ {marginLabel(listing.margin)}</small>}
               </>,
               <>
                 <Profit amount={profit} />
